@@ -144,7 +144,9 @@ fallbacks for older tasks, but new tasks should use `parentTaskId` so parent
 links stay consistent and queryable across sessions.
 
 The UI reads this key to fill the `{{PARENT_TASK}}` token when a human copies a
-prompt from the task detail's prompt picker. A subtask created without it
+prompt from the task detail's prompt picker, and reads the parent's own
+`parentTaskId` to fill `{{EPIC_TASK}}`, so set it on umbrella tasks that belong
+to an epic too. A subtask created without it
 resolves its parent only by guesswork over the description text, which silently
 picks the wrong task when the description mentions any other task id.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveParentTaskId } from "./parent-task";
+import { resolveEpicTaskId, resolveParentTaskId } from "./parent-task";
 
 function task(overrides: {
   id?: string;
@@ -291,5 +291,53 @@ describe("resolveParentTaskId", () => {
 
   it("returns null when nothing matches", () => {
     expect(resolveParentTaskId(task({ description: "plain text" }))).toBeNull();
+  });
+});
+
+describe("resolveEpicTaskId", () => {
+  const open = { id: "task_current" };
+
+  it("reads the parent's own parentTaskId", () => {
+    expect(
+      resolveEpicTaskId(
+        open,
+        task({ id: "task_umbrella", metadata: { parentTaskId: "task_epic" } }),
+      ),
+    ).toBe("task_epic");
+  });
+
+  it("reads a label line in the parent's description", () => {
+    expect(
+      resolveEpicTaskId(
+        open,
+        task({ id: "task_umbrella", description: "Parent: task_epic" }),
+      ),
+    ).toBe("task_epic");
+  });
+
+  it("ignores subtask ids listed in the parent's description", () => {
+    expect(
+      resolveEpicTaskId(
+        open,
+        task({
+          id: "task_umbrella",
+          description:
+            "Umbrella for these subtasks:\n- Fix ( id=task_current )\n- Docs ( id=task_sibling )",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null when the parent has no parent", () => {
+    expect(resolveEpicTaskId(open, task({ id: "task_umbrella" }))).toBeNull();
+  });
+
+  it("returns null when the chain loops back to the open task", () => {
+    expect(
+      resolveEpicTaskId(
+        open,
+        task({ id: "task_umbrella", metadata: { parentTaskId: "task_current" } }),
+      ),
+    ).toBeNull();
   });
 });

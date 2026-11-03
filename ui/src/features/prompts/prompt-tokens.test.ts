@@ -47,6 +47,18 @@ describe("renderPromptBody", () => {
     );
   });
 
+  it("replaces the epic task token", () => {
+    expect(
+      renderPromptBody("Epic: {{EPIC_TASK}}", { EPIC_TASK: '"Epic" ( id=task_e )' }),
+    ).toBe('Epic: "Epic" ( id=task_e )');
+  });
+
+  it("keeps the braces on an unresolved epic task token", () => {
+    expect(
+      renderPromptBody("Epic: {{EPIC_TASK}}\nParent: {{PARENT_TASK}}", {}),
+    ).toBe("Epic: {{EPIC_TASK}}\nParent: PARENT_TASK");
+  });
+
   it("does not let TASK shadow PARENT_TASK", () => {
     expect(
       renderPromptBody("{{PARENT_TASK}}", { TASK: "child", PARENT_TASK: "parent" }),
@@ -65,7 +77,9 @@ describe("promptBodyTokens", () => {
 
   it("reports tokens in registry order, not body order", () => {
     expect(
-      promptBodyTokens("{{PROJECT}} {{BOARD}} {{PARENT_TASK}} {{TASK}}"),
-    ).toEqual(["TASK", "PARENT_TASK", "BOARD", "PROJECT"]);
+      promptBodyTokens(
+        "{{PROJECT}} {{BOARD}} {{EPIC_TASK}} {{PARENT_TASK}} {{TASK}}",
+      ),
+    ).toEqual(["TASK", "PARENT_TASK", "EPIC_TASK", "BOARD", "PROJECT"]);
   });
 });

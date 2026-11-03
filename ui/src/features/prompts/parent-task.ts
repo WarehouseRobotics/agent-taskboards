@@ -138,3 +138,30 @@ export function resolveParentTaskId(
 
   return null;
 }
+
+// Sources trusted for the second hop of the chain. An umbrella's description
+// routinely lists its own subtasks as `id=...` references, so the loose
+// "umbrella" and "any id" fallbacks would name a sibling of the open task as
+// its epic. Only an explicit link counts here.
+const epicParentSources: ReadonlySet<ParentTaskSource> = new Set([
+  "metadata",
+  "label-line",
+]);
+
+// The epic is the parent of the open task's parent: task -> umbrella -> epic.
+// Returns null rather than a guess, including when the chain loops back to the
+// open task, so the caller can leave the placeholder for the user.
+export function resolveEpicTaskId(
+  task: Pick<Task, "id">,
+  parent: Pick<Task, "id" | "description" | "metadata">,
+): string | null {
+  const reference = resolveParentTaskId(parent);
+  if (
+    !reference ||
+    !epicParentSources.has(reference.source) ||
+    reference.taskId === task.id
+  ) {
+    return null;
+  }
+  return reference.taskId;
+}

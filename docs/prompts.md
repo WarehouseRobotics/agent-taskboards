@@ -118,22 +118,24 @@ replaces when copying:
 
 - `{{TASK}}`: the open task, formatted as `"...title..." ( id=... )`
 - `{{PARENT_TASK}}`: the task's parent/umbrella task in the same format
+- `{{EPIC_TASK}}`: the parent task's own parent, in the same format
 - `{{BOARD}}`: the board the open task belongs to, as `"...name..." ( id=... )`
 - `{{PROJECT}}`: that board's project, in the same format
 
 A token that cannot be resolved never blocks the copy and produces no
 warning: the braces are stripped, so `{{PARENT_TASK}}` copies as
-`PARENT_TASK` and is easy to spot and replace by hand. Unknown `{{...}}`
-sequences are left untouched.
+`PARENT_TASK` and is easy to spot and replace by hand. The exception is
+`{{EPIC_TASK}}`, which shipped as a fill-in placeholder before it was a token
+and so keeps its braces when unresolved. Unknown `{{...}}` sequences are left
+untouched.
 
 `{{BOARD}}` and `{{PROJECT}}` need no resolution step: the picker only opens
 over an open task, so its board and project are already loaded alongside it.
 Both carry only a URL-safe `name` rather than a display title, so
 `{{PROJECT}}` renders as `"agent-taskboards" ( id=... )`.
 
-The seeded default prompts use `{{TASK}}`, `{{PARENT_TASK}}`, and `{{BOARD}}`.
-Some also carry an `{{EPIC_TASK}}` placeholder, which is intentionally not a
-picker token and remains in the copied text for the user to fill in.
+The seeded default prompts use `{{TASK}}`, `{{PARENT_TASK}}`, and `{{BOARD}}`,
+and the Epic+Umbrella prompts also use `{{EPIC_TASK}}`.
 
 ### Parent Task Resolution
 
@@ -165,6 +167,26 @@ change:
 Self references are skipped. If the parent id resolves but the task cannot be
 fetched, the token renders as `( id=<id> )` so the pasted prompt is still
 actionable.
+
+### Epic Task Resolution
+
+`{{EPIC_TASK}}` follows the chain one step further: task -> parent (umbrella)
+-> epic. Once the parent task is loaded, its own parent is resolved with the
+same cascade, but only steps 1 and 2 count — `parentTaskId` (or an older
+metadata key) or a `Parent:`/`Umbrella:` label line in the parent's
+description. The looser steps 3 and 4 are skipped because an umbrella's
+description usually lists its subtasks as `id=...` references, which would
+name a sibling of the open task as the epic.
+
+The epic stays unresolved, and `{{EPIC_TASK}}` is copied unchanged, when the
+task has no parent, the parent cannot be fetched, the parent has no explicit
+parent link, the link points back to the open task, or the epic cannot be
+fetched. Unlike the parent, an unreachable epic is never rendered as a bare
+`( id=<id> )`.
+
+So for the Epic+Umbrella prompts to fill in on their own, set
+`metadata.parentTaskId` on the subtask (pointing at the umbrella) and on the
+umbrella (pointing at the epic).
 
 ## Default Prompts
 

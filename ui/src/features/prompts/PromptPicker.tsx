@@ -12,7 +12,7 @@ import { api } from "../../lib/api";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { buildNamedReferenceText } from "../../lib/entity-reference";
 import { buildTaskReferenceText } from "../../lib/task-reference";
-import { resolveParentTaskId } from "./parent-task";
+import { resolveEpicTaskId, resolveParentTaskId } from "./parent-task";
 import {
   persistLibraryId,
   promptPickerLibraryStorageKey,
@@ -60,6 +60,7 @@ export function PromptPicker({
   const [draggingPromptId, setDraggingPromptId] = useState<string | null>(null);
   const [dropTargetRowKey, setDropTargetRowKey] = useState<string | null>(null);
   const [parentTaskValue, setParentTaskValue] = useState<string | null>(null);
+  const [epicTaskValue, setEpicTaskValue] = useState<string | null>(null);
   const copiedBlinkTimeout = useRef<number | null>(null);
   // Bumped on every library switch so a clipboard write that settles after
   // the switch leaves the new library's copy feedback alone.
@@ -69,49 +70,65 @@ export function PromptPicker({
     () => resolveParentTaskId(task)?.taskId ?? null,
     [task],
   );
+  const taskId = task.id;
   const boardTasksRef = useRef(boardTasks);
   boardTasksRef.current = boardTasks;
 
   useEffect(() => {
-    // Clear any previous task's parent immediately so a copy issued while the
-    // async lookup is in flight never renders a stale parent reference.
+    // Clear any previous task's chain immediately so a copy issued while the
+    // async lookups are in flight never renders a stale reference.
     setParentTaskValue(null);
+    setEpicTaskValue(null);
     if (!parentTaskId) {
       return;
     }
 
-    const onBoard = boardTasksRef.current.find(
-      (boardTask) => boardTask.id === parentTaskId,
-    );
-    if (onBoard) {
-      setParentTaskValue(
-        buildTaskReferenceText(onBoard.title, onBoard.title, onBoard.id),
-      );
-      return;
-    }
-
     let cancelled = false;
-    api
-      .getTask(parentTaskId)
-      .then((parentTask) => {
-        if (!cancelled) {
-          setParentTaskValue(
-            buildTaskReferenceText(parentTask.title, parentTask.title, parentTask.id),
-          );
+    const findTask = (id: string): Promise<Task> => {
+      const onBoard = boardTasksRef.current.find((boardTask) => boardTask.id === id);
+      return onBoard ? Promise.resolve(onBoard) : api.getTask(id);
+    };
+    const referenceText = (found: Task) =>
+      buildTaskReferenceText(found.title, found.title, found.id);
+
+    findTask(parentTaskId).then(
+      (parentTask) => {
+        if (cancelled) {
+          return;
         }
-      })
-      .catch(() => {
+        setParentTaskValue(referenceText(parentTask));
+
+        // The epic is the parent's own parent. Any gap in that chain leaves
+        // {{EPIC_TASK}} in the copy for the user to fill in by hand.
+        const epicTaskId = resolveEpicTaskId({ id: taskId }, parentTask);
+        if (!epicTaskId) {
+          return;
+        }
+        findTask(epicTaskId).then(
+          (epicTask) => {
+            if (!cancelled) {
+              setEpicTaskValue(referenceText(epicTask));
+            }
+          },
+          () => {
+            // Unlike the parent, an unreachable epic is not rendered as a bare
+            // id: the placeholder is the documented fallback.
+          },
+        );
+      },
+      () => {
         // The parent id resolved but the task is gone or unreachable; keep the
         // id visible so the pasted prompt is still actionable.
         if (!cancelled) {
           setParentTaskValue(`( id=${parentTaskId} )`);
         }
-      });
+      },
+    );
 
     return () => {
       cancelled = true;
     };
-  }, [parentTaskId]);
+  }, [parentTaskId, taskId]);
 
   useEffect(() => {
     return () => {
@@ -128,8 +145,11 @@ export function PromptPicker({
     if (parentTaskValue) {
       values.PARENT_TASK = parentTaskValue;
     }
+    if (epicTaskValue) {
+      values.EPIC_TASK = epicTaskValue;
+    }
     // The picker only opens over an open task, so its board and project are
-    // already loaded: no lookup, unlike the parent task above.
+    // already loaded: no lookup, unlike the parent and epic tasks above.
     if (board) {
       values.BOARD = buildNamedReferenceText(board.name, board.id);
     }
@@ -139,6 +159,7 @@ export function PromptPicker({
     return values;
   }, [
     board,
+    epicTaskValue,
     parentTaskValue,
     project,
     task.id,

@@ -128,7 +128,8 @@ low, normal, high, urgent
 Tasks have no parent-task column. A subtask records its umbrella or parent task
 by convention, as a bare task id in `metadata.parentTaskId`. Agents creating
 subtasks are instructed to set it by `skills/tasks-management/SKILL.md`, and
-the prompt picker reads it to resolve `{{PARENT_TASK}}`. Since `metadata` is
+the prompt picker reads it to resolve `{{PARENT_TASK}}`, and the parent's own
+`parentTaskId` to resolve `{{EPIC_TASK}}`. Since `metadata` is
 open-ended, older tasks also carry `parentTask`, `umbrellaTaskId`, or
 `umbrella`; readers accept those as fallbacks, writers should use
 `parentTaskId`.

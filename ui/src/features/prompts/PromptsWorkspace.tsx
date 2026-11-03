@@ -1111,7 +1111,7 @@ export function PromptsWorkspace() {
                 <span className="field__label">
                   Body
                   <Mono faded>
-                    {" {{TASK}}, {{PARENT_TASK}}, {{BOARD}}, {{PROJECT}} are replaced on copy"}
+                    {" {{TASK}}, {{PARENT_TASK}}, {{EPIC_TASK}}, {{BOARD}}, {{PROJECT}} are replaced on copy"}
                   </Mono>
                 </span>
                 <textarea

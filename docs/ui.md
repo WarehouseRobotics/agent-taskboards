@@ -245,11 +245,12 @@ The prompt picker brings the library to the task detail:
 - the initial state leads with the selected library's recently used prompts
   for one-click copying
 - one click copies the prompt body with `{{TASK}}`, `{{PARENT_TASK}}`,
-  `{{BOARD}}` and `{{PROJECT}}` tokens rendered from the open task and its
-  board context; a row expands to preview the exact text
+  `{{EPIC_TASK}}`, `{{BOARD}}` and `{{PROJECT}}` tokens rendered from the open
+  task and its board context; a row expands to preview the exact text
 - an expanded row shows the author's note after the preview; the note is never
   copied
-- unresolved tokens copy as their bare names and never block the copy
+- unresolved tokens copy as their bare names and never block the copy;
+  an unresolved `{{EPIC_TASK}}` keeps its braces
 - prompts in a category group reorder by dragging, writing the same
   per-library order the library view shows; `Recent` is usage-sorted and never draggable,
   and dragging is suppressed while the filter hides rows
