@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -59,6 +60,23 @@ process.stdout.write("ok\\n");
 `,
     );
     chmodSync(join(binDir, "curl"), 0o755);
+    // Fake git answers only the two queries the session shortcut makes, from
+    // env, so repository context is deterministic on every host.
+    writeFileSync(
+      join(binDir, "git"),
+      `#!/usr/bin/env sh
+case "$*" in
+  "rev-parse --show-toplevel")
+    [ -n "$FAKE_GIT_TOPLEVEL" ] || exit 128
+    printf '%s\\n' "$FAKE_GIT_TOPLEVEL" ;;
+  "symbolic-ref --quiet --short HEAD")
+    [ -n "$FAKE_GIT_BRANCH" ] || exit 1
+    printf '%s\\n' "$FAKE_GIT_BRANCH" ;;
+  *) exit 1 ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "git"), 0o755);
   });
 
   afterEach(() => {
@@ -82,6 +100,45 @@ process.stdout.write("ok\\n");
       encoding: "utf8",
     });
     return JSON.parse(readFileSync(curlOutputPath, "utf8")) as CurlCapture;
+  }
+
+  const harnessEnvKeys = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_THREAD_ID",
+    "CODEX_HOME",
+    "TASKBOARDS_SESSION_ID",
+    "TASKBOARDS_CLIENT_TYPE",
+    "TASKBOARDS_HARNESS_HOME",
+    "TASKBOARDS_AGENT_REF",
+    "FAKE_GIT_TOPLEVEL",
+    "FAKE_GIT_BRANCH",
+  ];
+
+  // Wrapper env with every harness detection variable cleared, so tests do not
+  // pick up the session of the agent running them.
+  function harnessEnv(extra: Record<string, string>) {
+    const env: NodeJS.ProcessEnv = { ...taskboardsEnv() };
+    for (const key of harnessEnvKeys) {
+      delete env[key];
+    }
+    return { ...env, HOME: join(tmpDir, "home"), ...extra };
+  }
+
+  function runSession(extra: Record<string, string>, args: string[] = []) {
+    const result = spawnSync(scriptPath, ["session", "task_123", ...args], {
+      cwd: tmpDir,
+      env: harnessEnv(extra),
+      encoding: "utf8",
+    });
+    return result;
+  }
+
+  function sessionBody() {
+    const capture = JSON.parse(readFileSync(curlOutputPath, "utf8")) as CurlCapture;
+    return { capture, body: JSON.parse(capture.bodyContent ?? "") };
   }
 
   it("exits zero for successful calls that do not create temporary files", () => {
@@ -114,6 +171,14 @@ process.stdout.write("ok\\n");
       authorRef: "session-123",
       body: "Implementation started; see commit abc123.",
     });
+  });
+
+  it("includes sessions in the context shortcut", () => {
+    const capture = runTaskboards(["context", "task_123"]);
+
+    expect(capture.args).toContain(
+      "http://taskboards.test/api/agents/tasks/task_123/context?view=full&include=comments%2Cactivity%2Csessions",
+    );
   });
 
   it("moves a task to another board", () => {
@@ -199,6 +264,117 @@ process.stdout.write("ok\\n");
     expect(capture.dataArg).toBe(`@${jsonPath}`);
     expect(capture.args).not.toContain(jsonBody);
     expect(capture.bodyContent).toBe(jsonBody);
+  });
+
+  it("registers a Claude Code session with repository context", () => {
+    const result = runSession({
+      CLAUDECODE: "1",
+      CLAUDE_CODE_SESSION_ID: "claude-session-1",
+      CLAUDE_CONFIG_DIR: "/opt/claude-config/",
+      FAKE_GIT_TOPLEVEL: "/src/repo",
+      FAKE_GIT_BRANCH: "feature/sessions",
+    }, ["format=none"]);
+
+    expect(result.status).toBe(0);
+    const { capture, body } = sessionBody();
+    expect(capture.args).toContain(
+      "http://taskboards.test/api/agents/tasks/task_123/sessions?format=none",
+    );
+    expect(capture.args).toContain("POST");
+    expect(body).toEqual({
+      sessionId: "claude-session-1",
+      clientType: "claude-code",
+      harnessHomeDir: "/opt/claude-config",
+      cwd: realpathSync(tmpDir),
+      repositoryPath: "/src/repo",
+      branch: "feature/sessions",
+    });
+  });
+
+  it("defaults the Claude Code home to ~/.claude and omits git context outside a repository", () => {
+    const result = runSession({ CLAUDE_CODE_SESSION_ID: "claude-session-2" });
+
+    expect(result.status).toBe(0);
+    expect(sessionBody().body).toEqual({
+      sessionId: "claude-session-2",
+      clientType: "claude-code",
+      harnessHomeDir: join(tmpDir, "home", ".claude"),
+      cwd: realpathSync(tmpDir),
+    });
+  });
+
+  it("omits the branch on a detached HEAD", () => {
+    const result = runSession({
+      CLAUDE_CODE_SESSION_ID: "claude-session-3",
+      FAKE_GIT_TOPLEVEL: "/src/repo",
+    });
+
+    expect(result.status).toBe(0);
+    const { body } = sessionBody();
+    expect(body.repositoryPath).toBe("/src/repo");
+    expect(body).not.toHaveProperty("branch");
+  });
+
+  it("detects a Codex session and its home", () => {
+    const result = runSession({ CODEX_THREAD_ID: "codex-thread-1" });
+
+    expect(result.status).toBe(0);
+    expect(sessionBody().body).toMatchObject({
+      sessionId: "codex-thread-1",
+      clientType: "codex",
+      harnessHomeDir: join(tmpDir, "home", ".codex"),
+    });
+  });
+
+  it("lets TASKBOARDS_* variables override detection and expands ~ in the home", () => {
+    const result = runSession({
+      CLAUDE_CODE_SESSION_ID: "claude-session-4",
+      TASKBOARDS_SESSION_ID: "custom-session",
+      TASKBOARDS_CLIENT_TYPE: "cursor",
+      TASKBOARDS_HARNESS_HOME: "~/.cursor",
+    });
+
+    expect(result.status).toBe(0);
+    expect(sessionBody().body).toMatchObject({
+      sessionId: "custom-session",
+      clientType: "cursor",
+      harnessHomeDir: join(tmpDir, "home", ".cursor"),
+    });
+  });
+
+  it("refuses to register without a harness session id", () => {
+    const result = runSession({});
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("session: no harness session id found");
+    expect(result.stderr).toContain("TASKBOARDS_SESSION_ID");
+  });
+
+  it("asks for a client type when only TASKBOARDS_SESSION_ID is set", () => {
+    const result = runSession({ TASKBOARDS_SESSION_ID: "custom-session" });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("set TASKBOARDS_CLIENT_TYPE");
+  });
+
+  it("rejects explicit body options on the session shortcut", () => {
+    const result = runSession(
+      { CLAUDE_CODE_SESSION_ID: "claude-session-5" },
+      ["--json", "{}"],
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("session: use key=value options only");
+  });
+
+  it("defaults the comment authorRef to the detected session id", () => {
+    const result = spawnSync(scriptPath, ["comment", "task_123", "hello"], {
+      env: harnessEnv({ CLAUDE_CODE_SESSION_ID: "claude-session-6" }),
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(sessionBody().body).toMatchObject({ authorRef: "claude-session-6" });
   });
 
   it("suggests file-backed comment bodies when the body is missing", () => {

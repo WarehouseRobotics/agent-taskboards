@@ -10,7 +10,12 @@ set -euo pipefail
 HOST="${TASKBOARDS_HOST_URL:-http://localhost:8142}"
 API_KEY="${TASKBOARDS_API_KEY:-}"
 AGENT_NAME="${TASKBOARDS_AGENT_NAME:-Claude Code}"
-AGENT_REF="${TASKBOARDS_AGENT_REF:-${CLAUDE_SESSION_ID:-local}}"
+
+# Harness session id, shared by the comment authorRef default and the session
+# shortcut. Claude Code exports CLAUDE_CODE_SESSION_ID; CLAUDE_SESSION_ID is
+# kept as a fallback for older setups; Codex exports CODEX_THREAD_ID.
+SESSION_ID="${TASKBOARDS_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}}"
+AGENT_REF="${TASKBOARDS_AGENT_REF:-${SESSION_ID:-local}}"
 
 usage() {
   cat <<'EOF'
@@ -26,7 +31,7 @@ Passthrough verbs: get, post, patch, delete
 Shortcuts:
   taskboards health                        GET /api/agents/health
   taskboards help                          GET /api/agents/help
-  taskboards context <taskId>              full task context with comments+activity
+  taskboards context <taskId>              full task context with comments, activity, sessions
   taskboards move <taskId> <columnKey>     POST /api/agents/tasks/<id>/move
   taskboards move-board <taskId> <boardId> POST /api/agents/tasks/<id>/move
   taskboards complete <taskId>             POST /api/agents/tasks/<id>/complete
@@ -34,12 +39,16 @@ Shortcuts:
   taskboards comment <taskId> <body...>    POST /api/agents/tasks/<id>/comments
   taskboards comment <taskId> --body-file note.md
   taskboards attach <taskId> <filePath>    POST /api/agents/tasks/<id>/attachments
+  taskboards session <taskId>              POST /api/agents/tasks/<id>/sessions (this session)
 
 Env:
   TASKBOARDS_HOST_URL    base URL (default http://localhost:8142)
   TASKBOARDS_API_KEY     bearer token (default empty)
   TASKBOARDS_AGENT_NAME  comment author name (default "Claude Code")
-  TASKBOARDS_AGENT_REF   comment author ref  (default $CLAUDE_SESSION_ID or "local")
+  TASKBOARDS_AGENT_REF   comment author ref  (default: detected session id, else "local")
+  TASKBOARDS_SESSION_ID  session id   (default $CLAUDE_CODE_SESSION_ID, $CLAUDE_SESSION_ID, $CODEX_THREAD_ID)
+  TASKBOARDS_CLIENT_TYPE session client type (default: detected claude-code or codex)
+  TASKBOARDS_HARNESS_HOME harness home dir (default $CLAUDE_CONFIG_DIR or ~/.claude; $CODEX_HOME or ~/.codex)
 EOF
 }
 
@@ -181,6 +190,67 @@ with open(out_path, "w", encoding="utf-8") as dest:
   fi
 }
 
+detect_client_type() {
+  if [[ -n "${TASKBOARDS_CLIENT_TYPE:-}" ]]; then
+    printf '%s' "$TASKBOARDS_CLIENT_TYPE"
+  elif [[ -n "${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_SESSION_ID:-}" ]]; then
+    printf 'claude-code'
+  elif [[ -n "${CODEX_THREAD_ID:-}" ]]; then
+    printf 'codex'
+  fi
+}
+
+# Expand a leading ~ and anchor relative paths at $PWD so the stored home dir
+# is always absolute.
+absolute_path() {
+  local p="$1"
+  case "$p" in
+    "~")   p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+  esac
+  [[ "$p" == /* ]] || p="$PWD/$p"
+  [[ "$p" == "/" ]] || p="${p%/}"
+  printf '%s' "$p"
+}
+
+detect_harness_home() {
+  local client_type="$1"
+  if [[ -n "${TASKBOARDS_HARNESS_HOME:-}" ]]; then
+    absolute_path "$TASKBOARDS_HARNESS_HOME"
+    return 0
+  fi
+  case "$client_type" in
+    claude-code) absolute_path "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ;;
+    codex)       absolute_path "${CODEX_HOME:-$HOME/.codex}" ;;
+  esac
+}
+
+# JSON body for registering the current harness session. Optional git context
+# is omitted outside a repository or on a detached HEAD, so re-registering
+# from such a directory keeps previously stored values.
+build_session_body() {
+  local client_type harness_home repo_path="" branch="" out
+  [[ -n "$SESSION_ID" ]] || die "session: no harness session id found; set TASKBOARDS_SESSION_ID (Claude Code sets CLAUDE_CODE_SESSION_ID, Codex sets CODEX_THREAD_ID)"
+  client_type="$(detect_client_type)"
+  [[ -n "$client_type" ]] || die "session: could not detect the harness; set TASKBOARDS_CLIENT_TYPE (for example claude-code or codex)"
+  harness_home="$(detect_harness_home "$client_type")"
+  [[ -n "$harness_home" ]] || die "session: unknown harness home for client type '$client_type'; set TASKBOARDS_HARNESS_HOME"
+  if command -v git >/dev/null 2>&1; then
+    repo_path="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$repo_path" ]]; then
+      branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    fi
+  fi
+  out="{\"sessionId\":\"$(json_escape "$SESSION_ID")\""
+  out+=",\"clientType\":\"$(json_escape "$client_type")\""
+  out+=",\"harnessHomeDir\":\"$(json_escape "$harness_home")\""
+  out+=",\"cwd\":\"$(json_escape "$PWD")\""
+  [[ -n "$repo_path" ]] && out+=",\"repositoryPath\":\"$(json_escape "$repo_path")\""
+  [[ -n "$branch" ]] && out+=",\"branch\":\"$(json_escape "$branch")\""
+  out+="}"
+  printf '%s' "$out"
+}
+
 [[ $# -gt 0 ]] || { usage >&2; exit 2; }
 
 case "$1" in
@@ -207,7 +277,7 @@ case "$cmd" in
   context)
     [[ $# -ge 1 ]] || die "context: missing taskId"
     verb="GET"; path="tasks/$1/context"
-    query+=("view=full" "include=$(urlencode "comments,activity")")
+    query+=("view=full" "include=$(urlencode "comments,activity,sessions")")
     shift ;;
   move)
     [[ $# -ge 2 ]] || die "move: usage 'move <taskId> <columnKey>'"
@@ -237,6 +307,10 @@ case "$cmd" in
     verb="POST"; path="tasks/$1/attachments"; shortcut_kind="attach"
     curl_form_args+=(--form "file=@$2")
     shift 2 ;;
+  session)
+    [[ $# -ge 1 ]] || die "session: missing taskId"
+    verb="POST"; path="tasks/$1/sessions"; shortcut_kind="session"
+    shift ;;
   *) die "unknown verb or shortcut: $cmd (try --help)" ;;
 esac
 
@@ -297,6 +371,10 @@ if [[ $body_source_count -gt 1 ]]; then
   die "use only one request body source: inline comment, --json, --data, --body-file, or --field-file"
 fi
 
+if [[ "$shortcut_kind" == "session" && $body_source_count -gt 0 ]]; then
+  die "session: use key=value options only; the request body is built from the environment"
+fi
+
 if [[ "$shortcut_kind" == "comment" && ${#comment_body_parts[@]} -gt 0 && $body_source_count -gt 0 ]]; then
   die "use either inline comment text or a request body option, not both"
 fi
@@ -317,6 +395,11 @@ if [[ "$shortcut_kind" == "comment" && $body_source_count -eq 0 ]]; then
   body+=",\"authorName\":\"$(json_escape "$AGENT_NAME")\""
   body+=",\"authorRef\":\"$(json_escape "$AGENT_REF")\""
   body+=",\"body\":\"$(json_escape "$comment_body")\"}"
+  content_type="application/json"
+fi
+
+if [[ "$shortcut_kind" == "session" ]]; then
+  body="$(build_session_body)"
   content_type="application/json"
 fi
 

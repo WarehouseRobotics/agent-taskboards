@@ -156,8 +156,13 @@ Docker setup:
 - `TASKBOARDS_API_KEY`: bearer token, only sent when set. The server itself
   does not check it; it exists for authenticating proxies.
 - `TASKBOARDS_AGENT_NAME`: comment author name, default `Claude Code`.
-- `TASKBOARDS_AGENT_REF`: comment author reference; falls back to
-  `$CLAUDE_SESSION_ID` or `local`.
+- `TASKBOARDS_AGENT_REF`: comment author reference; falls back to the
+  detected session id, or `local`.
+- `TASKBOARDS_SESSION_ID`, `TASKBOARDS_CLIENT_TYPE`, `TASKBOARDS_HARNESS_HOME`:
+  override what `taskboards session <taskId>` registers. By default the session
+  id comes from `$CLAUDE_CODE_SESSION_ID` (Claude Code) or `$CODEX_THREAD_ID`
+  (Codex), and the home dir from `$CLAUDE_CONFIG_DIR` or `~/.claude`
+  (`$CODEX_HOME` or `~/.codex`).
 
 Verify the install by starting a fresh Claude Code session in a project where
 the skill is installed and asking it to run `taskboards health`. The agent
@@ -233,7 +238,9 @@ export TASKBOARDS_AGENT_NAME=Codex
 
 For Codex desktop, tell Codex to use `TASKBOARDS_AGENT_NAME=Codex` on its
 wrapper calls. You can also set `TASKBOARDS_AGENT_REF` to a session reference;
-otherwise the wrapper uses `$CLAUDE_SESSION_ID` when present, or `local`.
+otherwise the wrapper uses the detected session id (`$CODEX_THREAD_ID` under
+Codex), or `local`. If `taskboards session <taskId>` cannot detect the Codex
+session, set `TASKBOARDS_SESSION_ID` and `TASKBOARDS_CLIENT_TYPE=codex`.
 `TASKBOARDS_HOST_URL` defaults to `http://localhost:8142`.
 
 Start a fresh Codex session in the target project. In Codex CLI, mention

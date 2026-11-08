@@ -150,4 +150,5 @@ should stay local and ignored.
 - `docs/ui.md`: UI architecture and user experience principles
 - `docs/design.md`: visual and interaction design rules
 - `docs/maintenance.md`: cleanup, archival, and reindexing expectations
-- `docs/skills/tasks-management/SKILL.md`: planned agent skill behavior
+- `docs/skills/tasks-management.md`: agent skill and wrapper design; the
+  shipped skill is `skills/tasks-management/SKILL.md`

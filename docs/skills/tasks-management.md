@@ -46,7 +46,8 @@ description patches.
 Built-in shortcuts:
 
 - `taskboards health` and `taskboards help` for orientation
-- `taskboards context <taskId>` for a full task view with comments and activity
+- `taskboards context <taskId>` for a full task view with comments, activity,
+  and registered sessions
 - `taskboards move <taskId> <columnKey>` for column transitions
 - `taskboards move-board <taskId> <boardId>` for same-project board transfers
 - `taskboards complete <taskId>` and `taskboards archive <taskId>` for task
@@ -59,6 +60,8 @@ Built-in shortcuts:
   long task description safely
 - `taskboards attach <taskId> <filePath>` to upload an attachment such as a
   screenshot, log, or trace file
+- `taskboards session <taskId>` to register the agent's current harness
+  session against a task, with the body built from env and git
 
 Responses are passed through verbatim. The agentic API already returns markdown
 with TOON, YAML, JSON, or no structured block depending on `format=`, so agents
@@ -71,8 +74,33 @@ Wrapper environment:
 - `TASKBOARDS_HOST_URL` — base URL (default `http://localhost:8142`).
 - `TASKBOARDS_API_KEY` — bearer token; sent only when non-empty.
 - `TASKBOARDS_AGENT_NAME` — comment author name (default `Claude Code`).
-- `TASKBOARDS_AGENT_REF` — comment author reference (default
-  `$CLAUDE_SESSION_ID` if set, else `local`).
+- `TASKBOARDS_AGENT_REF` — comment author reference (default: the detected
+  session id, else `local`).
+- `TASKBOARDS_SESSION_ID` — harness session id (default
+  `$CLAUDE_CODE_SESSION_ID`, then `$CLAUDE_SESSION_ID`, then
+  `$CODEX_THREAD_ID`).
+- `TASKBOARDS_CLIENT_TYPE` — session client type (default `claude-code` or
+  `codex`, detected from the variables above).
+- `TASKBOARDS_HARNESS_HOME` — harness home directory, stored as an absolute
+  path (default `$CLAUDE_CONFIG_DIR` or `~/.claude` for Claude Code,
+  `$CODEX_HOME` or `~/.codex` for Codex).
+
+## Session Registration
+
+Agents register their harness session once when they start working on a task,
+with `taskboards session <taskId>`. The wrapper fills `sessionId`, `clientType`,
+`harnessHomeDir`, and `cwd` from the environment, and `repositoryPath` and
+`branch` from git when the working directory is a checkout on a branch; outside
+a repository or on a detached HEAD those two fields are omitted, so a repeat
+registration keeps the stored values. The API upserts per
+`(taskId, clientType, sessionId)`, so repeating the command is safe.
+
+The shortcut refuses to register when no session id can be detected instead of
+sending a placeholder, since a shared placeholder id would merge unrelated
+sessions into one record. The comment shortcut's `authorRef` uses the same
+detected id, so a session's comments and its session record can be matched.
+Ending a session and the reverse lookup from a session to its tasks are not
+shortcuts; agents use the passthrough verbs for them.
 
 ## Safe Text Bodies
 
@@ -99,8 +127,9 @@ Before starting substantial work, an agent should:
 2. identify the relevant project and board
 3. search for existing tasks or historical context
 4. create or select the task it is working on
-5. append comments when it discovers important context
-6. move the task when its state changes
+5. register its session on that task with `taskboards session <taskId>`
+6. append comments when it discovers important context
+7. move the task when its state changes
 
 The skill should prefer updating existing tasks over creating duplicates when
 search finds an obvious match.

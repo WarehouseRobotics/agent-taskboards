@@ -3,7 +3,7 @@ name: tasks-management
 description: Manage coding tasks boards - read, create, move, comment on, and search Kanban tasks/boards/projects in coding agent taskboards.
 metadata:
   author: WarehouseRobotics
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 ## When to use
@@ -52,8 +52,14 @@ Read from the shell; the wrapper handles the rest:
 - `TASKBOARDS_HOST_URL` — base URL. Default `http://localhost:8142`.
 - `TASKBOARDS_API_KEY` — bearer token. Empty by default; sent only when set.
 - `TASKBOARDS_AGENT_NAME` — comment author name. Default `Claude Code`.
-- `TASKBOARDS_AGENT_REF` — comment author ref. Default `$CLAUDE_SESSION_ID` or
-  `local`.
+- `TASKBOARDS_AGENT_REF` — comment author ref. Default: the detected session
+  id (below), else `local`.
+- `TASKBOARDS_SESSION_ID` — harness session id. Default `$CLAUDE_CODE_SESSION_ID`
+  (Claude Code), then `$CLAUDE_SESSION_ID`, then `$CODEX_THREAD_ID` (Codex).
+- `TASKBOARDS_CLIENT_TYPE` — session client type. Default `claude-code` or
+  `codex`, detected from the variables above.
+- `TASKBOARDS_HARNESS_HOME` — harness home dir, stored as an absolute path.
+  Default `$CLAUDE_CONFIG_DIR` or `~/.claude`; `$CODEX_HOME` or `~/.codex`.
 
 ### Shortcuts
 
@@ -61,7 +67,7 @@ Read from the shell; the wrapper handles the rest:
 | --------------------------------------- | ------------------------------------------------------------------------ |
 | `taskboards health`                     | `GET /api/agents/health`                                                 |
 | `taskboards help`                       | `GET /api/agents/help`                                                   |
-| `taskboards context <taskId>`           | `GET /api/agents/tasks/<id>/context?view=full&include=comments,activity` |
+| `taskboards context <taskId>`           | `GET /api/agents/tasks/<id>/context?view=full&include=comments,activity,sessions` |
 | `taskboards move <taskId> <columnKey>`  | `POST /api/agents/tasks/<id>/move`                                       |
 | `taskboards move-board <taskId> <boardId>` | `POST /api/agents/tasks/<id>/move`                                    |
 | `taskboards complete <taskId>`          | `POST /api/agents/tasks/<id>/complete`                                   |
@@ -69,10 +75,15 @@ Read from the shell; the wrapper handles the rest:
 | `taskboards comment <taskId> <body...>` | `POST /api/agents/tasks/<id>/comments` with auto-filled agent identity   |
 | `taskboards comment <taskId> --body-file FILE` | Same, with comment body read safely from a text file              |
 | `taskboards attach <taskId> <filePath>` | `POST /api/agents/tasks/<id>/attachments` with multipart `file` upload   |
+| `taskboards session <taskId>`           | `POST /api/agents/tasks/<id>/sessions` registering the current session   |
 
 The `comment` shortcut auto-fills `authorType=agent`, `authorName`, and
 `authorRef` from env. Pass `--body-file FILE` for multiline notes or generated
 markdown. Pass `--data FILE` to override the whole body with explicit JSON.
+
+The `session` shortcut builds its whole body from env and git: `sessionId`,
+`clientType`, `harnessHomeDir`, `cwd` (`$PWD`), and `repositoryPath` and
+`branch` when run inside a git checkout on a branch.
 
 ## Safe Text Bodies
 
@@ -100,6 +111,33 @@ for brief one-line values with no special characters.
    before creating anything.
 
 Keep the returned IDs visible in your prose so handoffs stay traceable.
+
+## Register your session
+
+When you start working on a task, register your harness session against it
+once, from the repository you are working in:
+
+```sh
+taskboards session <taskId>
+```
+
+This records your session id, client type (`claude-code`, `codex`), harness
+home directory, working directory, repository, and branch on the task, so a
+human can reopen your session from the task later. It is safe to repeat: the
+API keeps one record per session and task, and only refreshes `lastSeenAt`.
+Register on each task you work on, not just the first.
+
+If it fails with `no harness session id found` or `could not detect the
+harness`, set `TASKBOARDS_SESSION_ID` and `TASKBOARDS_CLIENT_TYPE` (and
+`TASKBOARDS_HARNESS_HOME` for a harness other than Claude Code or Codex), or
+skip registration and continue the work.
+
+When picking up a task, the `context` shortcut lists the sessions that worked
+on it under `## Sessions`. To find every task a session touched:
+
+```sh
+taskboards get sessions/<clientType>/<sessionId>
+```
 
 ## Common operations
 
