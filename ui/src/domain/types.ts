@@ -149,6 +149,25 @@ export interface TaskAttachment {
   createdAt: string | null;
 }
 
+export interface TaskSession {
+  id: string;
+  projectId: string;
+  boardId: string;
+  taskId: string;
+  sessionId: string;
+  clientType: string;
+  harnessHomeDir: string;
+  cwd: string | null;
+  repositoryPath: string | null;
+  branch: string | null;
+  metadata: Record<string, unknown>;
+  startedAt: string | null;
+  lastSeenAt: string | null;
+  endedAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
 export interface Health {
   ok: boolean;
   database?: {
@@ -349,6 +368,7 @@ export interface TaskContext {
   comments: TaskComment[];
   activity: TaskActivity[];
   attachments: TaskAttachment[];
+  sessions: TaskSession[];
 }
 
 export type ActivitySort = "asc" | "desc";

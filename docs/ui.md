@@ -85,6 +85,7 @@ Task detail should preserve enough context for humans and agents to coordinate:
 - activity entries for important state changes
 - stable task ID visible enough for API or script usage
 - open-ended task metadata, shown read-only in its own Metadata section
+- agent harness sessions registered against the task, in a Sessions section
 - related search results when useful
 
 The task detail surface is an editing workspace, not just a read-only property
@@ -108,6 +109,20 @@ written and under their exact key names, and is absent entirely when a task has
 no metadata. Values that name another task resolve to that task's title and
 link to it; an id that cannot be resolved stays visible as plain text. Lists render one value per entry and nested objects collapse behind a
 disclosure. Metadata is read-only in the UI: it is written through the API.
+
+The Sessions section sits between Metadata and the comments timeline and lists
+the harness sessions agents registered on the task (see the Task Sessions part
+of `docs/api.md`), newest `lastSeenAt` first whether open or ended. It comes
+from the task context response, so it costs no extra request, and it is absent
+when a task has no sessions. Each row shows the client type, the session id,
+and how long ago the session was last seen (`seen 5m ago`, or `ended 5m ago`),
+with start, last-seen, and end times in the tooltip. A second block lists the
+branch, working directory, repository path when it differs from the working
+directory, and harness home directory, verbatim and truncated with the full
+path in a tooltip. Clicking the session id copies it, flashing like the task id
+button, because the id is what reopens the session in its harness. Ended
+sessions keep their row and only render muted. Sessions are read-only in the
+UI: agents register and end them through the API.
 
 Comments should be treated as durable task memory, not disposable chat.
 The shared comments and activity timeline defaults to oldest first and offers a

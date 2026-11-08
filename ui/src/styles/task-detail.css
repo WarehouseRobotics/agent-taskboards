@@ -891,3 +891,92 @@
   overflow-y: hidden;
   resize: none;
 }
+
+/* Registered harness sessions. Rows follow the attachment rows' framing; an
+   ended session keeps its layout and only recedes in tone. */
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  border: 1px solid var(--line-faint);
+  border-radius: var(--r-md);
+  background: var(--bg-input);
+  font-size: var(--fs-12);
+  padding: 6px 8px;
+}
+
+.session-row__head {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.session-row__client {
+  flex: none;
+}
+
+.session-row__id.task-id-copy {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row__seen {
+  flex: none;
+  margin-left: auto;
+  cursor: default;
+}
+
+.session-row__locations {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 10px;
+  margin: 0;
+  padding: 0 4px;
+}
+
+/* The label/value pairs drop straight into the two grid tracks. */
+.session-row__location {
+  display: contents;
+}
+
+.session-row__location dt {
+  color: var(--fg-faint);
+  font-size: var(--fs-10);
+  font-weight: 600;
+  letter-spacing: var(--tracking-wide);
+  line-height: 18px;
+  text-transform: uppercase;
+}
+
+.session-row__location dd {
+  overflow: hidden;
+  margin: 0;
+  color: var(--fg-muted);
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row--ended {
+  background: transparent;
+}
+
+.session-row--ended .session-row__id.task-id-copy,
+.session-row--ended .session-row__location dd {
+  color: var(--fg-subtle);
+}
+
+.session-row--ended .session-row__client {
+  background: var(--bg-surface-2);
+  color: var(--fg-subtle);
+}

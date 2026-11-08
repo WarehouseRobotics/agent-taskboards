@@ -1,7 +1,7 @@
 import { ChangeEvent, ClipboardEvent as ReactClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Board, BoardColumn, Task, TaskAttachment, TaskContext } from "../../domain/types";
+import type { Board, BoardColumn, Task, TaskAttachment, TaskContext, TaskSession } from "../../domain/types";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { buildTaskReferenceText } from "../../lib/task-reference";
 import { apiMessage } from "../../lib/errors";
@@ -37,6 +37,7 @@ import {
   type MetadataRow,
 } from "./task-metadata";
 import { useMetadataTaskLinks, type MetadataTaskLink } from "./task-metadata-links";
+import { formatRelativeTime, sortTaskSessions, taskSessionLocations } from "./task-sessions";
 
 interface TaskEditFields {
   description: string;
@@ -509,6 +510,7 @@ export function TaskDetail({
   const metadataRows = useMemo(() => buildMetadataRows(task?.metadata), [task?.metadata]);
   const metadataTaskIds = useMemo(() => collectTaskIdCandidates(metadataRows), [metadataRows]);
   const metadataTaskLinks = useMetadataTaskLinks(metadataTaskIds, boardTasks);
+  const sessions = useMemo(() => sortTaskSessions(context?.sessions ?? []), [context?.sessions]);
 
   if (loading && !context) {
     return (
@@ -1120,6 +1122,23 @@ export function TaskDetail({
           </div>
         </section>
       )}
+      {sessions.length > 0 && (
+        <section className="detail-section">
+          <div className="detail-section__heading">
+            <h2>Sessions</h2>
+            <Mono faded>{sessions.length} {sessions.length === 1 ? "session" : "sessions"}</Mono>
+          </div>
+          <div className="session-list">
+            {sessions.map((session) => (
+              <TaskSessionRow
+                key={session.id}
+                onCopyFailed={() => showDetailToast("Unable to copy session id", "warning")}
+                session={session}
+              />
+            ))}
+          </div>
+        </section>
+      )}
       <section className="detail-section">
         <div className="detail-section__heading detail-section__heading--timeline">
           <h2>Activity & Comments</h2>
@@ -1236,6 +1255,75 @@ function TimelineEntry({
           ) : entry.summary}
         </div>
       </div>
+    </div>
+  );
+}
+
+// One registered harness session. The session id is the handle a human
+// reopens the session with, so it is a copy button like the task id.
+function TaskSessionRow({
+  onCopyFailed,
+  session,
+}: {
+  onCopyFailed: () => void;
+  session: TaskSession;
+}) {
+  const [copyBlink, setCopyBlink] = useState(false);
+  const copyBlinkTimeout = useRef<number | null>(null);
+  const ended = Boolean(session.endedAt);
+  const locations = taskSessionLocations(session);
+  const seenText = `${ended ? "ended" : "seen"} ${formatRelativeTime(session.lastSeenAt)}`;
+  const timesTitle = [
+    `Started ${formatDate(session.startedAt)}`,
+    `Last seen ${formatDate(session.lastSeenAt)}`,
+    ...(ended ? [`Ended ${formatDate(session.endedAt)}`] : []),
+  ].join("\n");
+
+  useEffect(() => () => {
+    if (copyBlinkTimeout.current) {
+      window.clearTimeout(copyBlinkTimeout.current);
+    }
+  }, []);
+
+  const copySessionId = async () => {
+    if (!(await copyTextToClipboard(session.sessionId))) {
+      onCopyFailed();
+      return;
+    }
+
+    if (copyBlinkTimeout.current) {
+      window.clearTimeout(copyBlinkTimeout.current);
+    }
+    setCopyBlink(false);
+    window.requestAnimationFrame(() => {
+      setCopyBlink(true);
+      copyBlinkTimeout.current = window.setTimeout(() => setCopyBlink(false), 850);
+    });
+  };
+
+  return (
+    <div className={ended ? "session-row session-row--ended" : "session-row"}>
+      <div className="session-row__head">
+        <span className="kind-chip kind-chip--agent session-row__client">{session.clientType}</span>
+        <button
+          aria-label={`Copy session id ${session.sessionId}`}
+          className={copyBlink ? "task-id-copy task-id-copy--copied mono session-row__id" : "task-id-copy mono session-row__id"}
+          onClick={() => void copySessionId()}
+          title="Copy session id"
+          type="button"
+        >
+          {session.sessionId}
+        </button>
+        <span className="session-row__seen mono" title={timesTitle}>{seenText}</span>
+      </div>
+      <dl className="session-row__locations">
+        {locations.map((location) => (
+          <div className="session-row__location" key={location.label}>
+            <dt>{location.label}</dt>
+            <dd className="mono" title={location.value}>{location.value}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }
