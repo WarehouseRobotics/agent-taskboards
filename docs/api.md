@@ -572,7 +572,8 @@ Request:
 ```
 
 `sessionId`, `clientType`, and `harnessHomeDir` are required; `clientType` is a
-free string such as `claude-code` or `codex`. Paths are stored as sent, without
+free string such as `claude-code` or `codex`. Like other text fields, values are
+trimmed of surrounding whitespace; paths are otherwise stored as sent, without
 `~` expansion. `startedAt` is an optional ISO timestamp used only by the first
 registration and defaults to the registration time.
 
