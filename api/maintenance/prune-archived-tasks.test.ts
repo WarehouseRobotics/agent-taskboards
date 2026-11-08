@@ -19,6 +19,7 @@ import {
   searchDocuments,
   taskActivity,
   taskAttachments,
+  taskSessions,
   taskComments,
   tasks,
 } from "../db/schema.js";
@@ -66,6 +67,7 @@ describe("pruneArchivedTasks", () => {
       comments: 1,
       activity: 1,
       attachments: 1,
+      sessions: 1,
       searchDocuments: 2,
     });
     expect(result.deleted).toEqual({
@@ -73,6 +75,7 @@ describe("pruneArchivedTasks", () => {
       comments: 0,
       activity: 0,
       attachments: 0,
+      sessions: 0,
       searchDocuments: 0,
     });
     expect(result.attachmentFiles).toEqual({
@@ -115,6 +118,7 @@ describe("pruneArchivedTasks", () => {
       comments: 1,
       activity: 1,
       attachments: 1,
+      sessions: 1,
       searchDocuments: 2,
     });
     expect(result.deleted).toEqual(result.matched);
@@ -133,6 +137,8 @@ describe("pruneArchivedTasks", () => {
     expect(childCount("task_comments", fixture.archivedTaskId)).toBe(0);
     expect(childCount("task_activity", fixture.archivedTaskId)).toBe(0);
     expect(childCount("task_attachments", fixture.archivedTaskId)).toBe(0);
+    expect(childCount("task_sessions", fixture.archivedTaskId)).toBe(0);
+    expect(childCount("task_sessions", fixture.activeTaskId)).toBe(1);
     expect(searchDocumentCount(fixture.archivedTaskId)).toBe(0);
     expect(searchVectorCount()).toBe(1);
 
@@ -233,6 +239,19 @@ describe("pruneArchivedTasks", () => {
         sizeBytes: 15,
       })
       .run();
+
+    for (const task of [archivedTask, activeTask]) {
+      db.insert(taskSessions)
+        .values({
+          projectId: project.id,
+          boardId: board.id,
+          taskId: task.id,
+          sessionId: "prune-session",
+          clientType: "claude-code",
+          harnessHomeDir: "~/.claude",
+        })
+        .run();
+    }
 
     insertSearchDocumentWithVector(archivedTask.id, archivedTask.id, "task");
     insertSearchDocumentWithVector("archived-comment", archivedTask.id, "comment");
@@ -344,7 +363,7 @@ describe("pruneArchivedTasks", () => {
       .length;
   }
 
-  function childCount(tableName: "task_comments" | "task_activity" | "task_attachments", taskId: string) {
+  function childCount(tableName: "task_comments" | "task_activity" | "task_attachments" | "task_sessions", taskId: string) {
     const row = expectClient().sqlite
       .prepare(`SELECT count(*) AS count FROM ${tableName} WHERE task_id = ?`)
       .get(taskId) as { count: number };

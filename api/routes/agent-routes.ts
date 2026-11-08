@@ -14,6 +14,7 @@ import {
   projectCreateSchema,
   projectUpdateSchema,
   searchSchema,
+  sessionRegisterSchema,
   taskCreateSchema,
   taskMoveSchema,
   taskUpdateSchema,
@@ -25,6 +26,7 @@ import {
   serializeBoardColumn,
   serializeComment,
   serializeProject,
+  serializeSession,
   serializeTask,
 } from "../models/serializers.js";
 import type { DatabaseClient } from "../db/client.js";
@@ -38,6 +40,7 @@ import type {
   TaskActivity,
   TaskAttachment,
   TaskComment,
+  TaskSession,
 } from "../db/schema.js";
 import type { MigrationResult } from "../db/migrate.js";
 import type { ApiServices } from "../services/index.js";
@@ -69,6 +72,7 @@ type TaskWithParents = {
   comments: TaskComment[];
   activity: TaskActivity[];
   attachments: TaskAttachment[];
+  sessions: TaskSession[];
 };
 
 type TaskDiscoveryRow = TaskWithParents & {
@@ -102,6 +106,10 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
             "GET /api/agents/tasks/:taskId/context",
             "GET /api/agents/tasks/:taskId/attachments",
             "POST /api/agents/tasks/:taskId/attachments",
+            "GET /api/agents/tasks/:taskId/sessions",
+            "POST /api/agents/tasks/:taskId/sessions",
+            "POST /api/agents/tasks/:taskId/sessions/:clientType/:sessionId/end",
+            "GET /api/agents/sessions/:clientType/:sessionId",
             "POST /api/agents/projects/:projectId/boards/:boardId/tasks",
             "POST /api/agents/tasks/:taskId/move",
             "POST /api/agents/tasks/:taskId/comments",
@@ -116,6 +124,7 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
               "activity",
               "metadata",
               "externalReferences",
+              "sessions",
             ],
           },
         },
@@ -685,7 +694,7 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
               `- Project: \`${context.project.id}\` ${context.project.name}.`,
               `- Board: \`${context.board.id}\` ${context.board.name}.`,
               `- Column: \`${context.column.key}\` ${context.column.name}.`,
-              `- Comments: ${context.comments.length}; activity entries: ${context.activity.length}.`,
+              `- Comments: ${context.comments.length}; activity entries: ${context.activity.length}; sessions: ${context.sessions.length}.`,
             ],
           },
         ],
@@ -701,6 +710,9 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
             query,
             "activity",
           ).map(serializeActivity),
+          ...(includesCollection(query, "sessions")
+            ? { sessions: context.sessions.map(serializeSession) }
+            : {}),
         },
         nextCalls: taskNextCalls(context.task.id),
       },
@@ -856,6 +868,7 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
               `- Parent project: \`${context.project.id}\` ${context.project.name}.`,
               `- Parent board: \`${context.board.id}\` ${context.board.name}.`,
               `- Attachments: ${context.attachments.length}.`,
+              `- Sessions: ${context.sessions.length}.`,
               `- Comments returned (newest first): ${includeComments ? commentPage.items.length : 0} of ${context.comments.length}.`,
               `- Activity returned (newest first): ${includeActivity ? activityPage.items.length : 0} of ${context.activity.length}.`,
               ...truncationLines(
@@ -891,6 +904,14 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
                 {
                   title: "Attachments",
                   lines: markdownAttachmentLines(context.attachments),
+                },
+              ]
+            : []),
+          ...(context.sessions.length > 0
+            ? [
+                {
+                  title: "Sessions",
+                  lines: markdownSessionLines(context.sessions),
                 },
               ]
             : []),
@@ -1023,6 +1044,175 @@ export function registerAgentRoutes(app: Express, options: AgentRouteOptions) {
       );
     }),
   );
+
+  app.get("/api/agents/tasks/:taskId/sessions", (req, res) => {
+    const query = parseQuery(req, agentReadQuerySchema);
+    const context = loadTaskWithParents(
+      services,
+      req.params.taskId,
+      query.includeArchived,
+    );
+
+    sendAgentMarkdown(
+      res,
+      {
+        outcome: `Found ${context.sessions.length} session${plural(context.sessions.length)} for task \`${context.task.id}\`, newest first.`,
+        sections: [
+          {
+            title: "What I found",
+            lines: markdownSessionLines(context.sessions),
+          },
+        ],
+        data: {
+          task: { id: context.task.id, title: context.task.title },
+          sessions: context.sessions.map(serializeSession),
+        },
+        nextCalls: [
+          `POST /api/agents/tasks/${context.task.id}/sessions`,
+          `GET /api/agents/tasks/${context.task.id}/context`,
+        ],
+      },
+      { format: query.format },
+    );
+  });
+
+  app.post("/api/agents/tasks/:taskId/sessions", (req, res) => {
+    const query = parseQuery(req, agentReadQuerySchema);
+    const body = parseBody(req, sessionRegisterSchema);
+    const registered = services.sessions.register(req.params.taskId, body);
+    const { session } = registered;
+
+    sendAgentMarkdown(
+      res,
+      {
+        outcome: registered.created
+          ? `Registered session \`${session.sessionId}\` on task \`${session.taskId}\`.`
+          : `Refreshed session \`${session.sessionId}\` on task \`${session.taskId}\`.`,
+        sections: [
+          {
+            title: "What changed",
+            lines: [
+              registered.created
+                ? `- Created session record \`${session.id}\` for client \`${session.clientType}\`.`
+                : `- Session record \`${session.id}\` already existed; updated \`lastSeenAt\` and any changed fields.`,
+              ...(registered.activity
+                ? [`- Generated activity \`${registered.activity.id}\`.`]
+                : []),
+            ],
+          },
+        ],
+        data: {
+          session: serializeSession(session),
+          created: registered.created,
+          ...(registered.activity
+            ? { activity: serializeActivity(registered.activity) }
+            : {}),
+        },
+        nextCalls: [
+          `GET /api/agents/tasks/${session.taskId}/sessions`,
+          `GET /api/agents/sessions/${encodeURIComponent(session.clientType)}/${encodeURIComponent(session.sessionId)}`,
+          `POST ${sessionEndPath(session)}`,
+        ],
+      },
+      { status: registered.created ? 201 : 200, format: query.format },
+    );
+  });
+
+  app.post(
+    "/api/agents/tasks/:taskId/sessions/:clientType/:sessionId/end",
+    (req, res) => {
+      const query = parseQuery(req, agentReadQuerySchema);
+      const ended = services.sessions.end(
+        req.params.taskId,
+        req.params.clientType.trim(),
+        req.params.sessionId.trim(),
+      );
+      const { session } = ended;
+
+      sendAgentMarkdown(
+        res,
+        {
+          outcome: `Ended session \`${session.sessionId}\` on task \`${session.taskId}\`.`,
+          sections: [
+            {
+              title: "What changed",
+              lines: ended.activity
+                ? [
+                    `- Set \`endedAt\` on session record \`${session.id}\`.`,
+                    `- Generated activity \`${ended.activity.id}\`.`,
+                  ]
+                : [
+                    "- The session had already ended; nothing changed.",
+                    "- Registering the session again reopens it.",
+                  ],
+            },
+          ],
+          data: {
+            session: serializeSession(session),
+            ...(ended.activity
+              ? { activity: serializeActivity(ended.activity) }
+              : {}),
+          },
+          nextCalls: [`GET /api/agents/tasks/${session.taskId}/sessions`],
+        },
+        { format: query.format },
+      );
+    },
+  );
+
+  app.get("/api/agents/sessions/:clientType/:sessionId", (req, res) => {
+    const query = parseQuery(req, agentReadQuerySchema);
+    const clientType = req.params.clientType.trim();
+    const sessionId = req.params.sessionId.trim();
+    const rows = services.sessions.findBySession(
+      clientType,
+      sessionId,
+      query.includeArchived,
+    );
+
+    sendAgentMarkdown(
+      res,
+      {
+        outcome: `Session \`${sessionId}\` (\`${clientType}\`) is registered on ${rows.length} task${plural(rows.length)}, most recently seen first.`,
+        sections: [
+          {
+            title: "What I found",
+            lines:
+              rows.length === 0
+                ? [
+                    query.includeArchived
+                      ? "No tasks have this session registered."
+                      : "No active tasks have this session registered. Retry with `includeArchived=true` to include archived tasks.",
+                  ]
+                : rows.map(
+                    (row) =>
+                      `- \`${row.task.id}\` ${row.task.title} (project \`${row.project.name}\`, board \`${row.board.name}\`), last seen ${row.session.lastSeenAt.toISOString()}${row.session.endedAt ? `, ended ${row.session.endedAt.toISOString()}` : ""}`,
+                  ),
+          },
+        ],
+        data: {
+          session: { clientType, sessionId },
+          tasks: rows.map((row) =>
+            pruneEmpty({
+              id: row.task.id,
+              title: row.task.title,
+              projectId: row.project.id,
+              projectName: row.project.name,
+              boardId: row.board.id,
+              boardName: row.board.name,
+              archivedAt: serializeTask(row.task).archivedAt,
+              session: serializeSession(row.session),
+            }),
+          ),
+        },
+        nextCalls: rows.map(
+          (row) =>
+            `GET /api/agents/tasks/${row.task.id}/context?include=comments,activity`,
+        ),
+      },
+      { format: query.format },
+    );
+  });
 
   app.post(
     "/api/agents/tasks/:taskId/comments",
@@ -1315,6 +1505,7 @@ async function discoverTasks(
         const comments = services.comments.listTaskComments(task.id);
         const activity = services.comments.listTaskActivity(task.id);
         const attachments = services.attachments.listTaskAttachments(task.id);
+        const sessions = services.sessions.listForTask(task.id);
         const row: TaskDiscoveryRow = {
           project,
           board,
@@ -1324,6 +1515,7 @@ async function discoverTasks(
           comments,
           activity,
           attachments,
+          sessions,
           search: semanticOrder.get(task.id)?.result,
         };
 
@@ -1491,7 +1683,18 @@ function loadTaskWithParents(
   const comments = services.comments.listTaskComments(task.id).reverse();
   const activity = services.comments.listTaskActivity(task.id).reverse();
   const attachments = services.attachments.listTaskAttachments(task.id, true);
-  return { project, board, columns, column, task, comments, activity, attachments };
+  const sessions = services.sessions.listForTask(task.id, true).reverse();
+  return {
+    project,
+    board,
+    columns,
+    column,
+    task,
+    comments,
+    activity,
+    attachments,
+    sessions,
+  };
 }
 
 function columnForTask(columns: BoardColumn[], task: Task) {
@@ -1549,6 +1752,27 @@ function markdownAttachmentLines(attachments: TaskAttachment[]) {
     (attachment) =>
       `- \`${attachment.relativePath}\` ${attachment.originalName} (${attachment.contentType}, ${attachment.sizeBytes} bytes)`,
   );
+}
+
+function markdownSessionLines(sessions: TaskSession[]) {
+  if (sessions.length === 0) {
+    return ["No sessions are registered on this task."];
+  }
+
+  return sessions.map((session) => {
+    const context = [
+      `home \`${session.harnessHomeDir}\``,
+      ...(session.cwd ? [`cwd \`${session.cwd}\``] : []),
+      ...(session.branch ? [`branch \`${session.branch}\``] : []),
+      `last seen ${session.lastSeenAt.toISOString()}`,
+      ...(session.endedAt ? [`ended ${session.endedAt.toISOString()}`] : []),
+    ];
+    return `- \`${session.clientType}\` \`${session.sessionId}\`: ${context.join(", ")}`;
+  });
+}
+
+function sessionEndPath(session: TaskSession) {
+  return `/api/agents/tasks/${session.taskId}/sessions/${encodeURIComponent(session.clientType)}/${encodeURIComponent(session.sessionId)}/end`;
 }
 
 function projectSummary(
@@ -1649,6 +1873,7 @@ function taskSummary(
     comments: context.comments.length,
     activity: context.activity.length,
     attachments: context.attachments.length,
+    sessions: context.sessions.length,
     externalReferences:
       include.includes("externalReferences") || view === "full"
         ? serialized.externalReferences
@@ -1691,6 +1916,7 @@ function groupTasksByColumn(
             comments: [],
             activity: [],
             attachments: [],
+            sessions: [],
           },
           query.view,
           query.include,
@@ -1744,7 +1970,7 @@ function includedCollection<T>(
 
 function includesCollection(
   query: AgentReadQuery,
-  collection: "comments" | "activity",
+  collection: "comments" | "activity" | "sessions",
 ) {
   return query.view === "full" || query.include.includes(collection);
 }
@@ -1799,6 +2025,7 @@ function taskNextCalls(taskId: string) {
     `GET /api/agents/tasks/${taskId}/context?include=comments,activity`,
     `GET /api/agents/tasks/${taskId}/attachments`,
     `POST /api/agents/tasks/${taskId}/attachments`,
+    `GET /api/agents/tasks/${taskId}/sessions`,
     `GET /api/agents/tasks/${taskId}/comments`,
     `GET /api/agents/tasks/${taskId}/activity`,
     `POST /api/agents/tasks/${taskId}/move`,

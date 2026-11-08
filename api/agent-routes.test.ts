@@ -538,6 +538,234 @@ describe("agent markdown API", () => {
     expect(deleteAttempt.status).toBe(404);
   });
 
+  it("registers sessions idempotently, ends them, and looks tasks up by session", async () => {
+    const { projectId, boardId } = await createProjectAndBoard();
+    const firstTaskId = await createTask(projectId, boardId, {
+      title: "First session task",
+    });
+    const secondTaskId = await createTask(projectId, boardId, {
+      title: "Second session task",
+    });
+    const registration = {
+      sessionId: "sess-1",
+      clientType: "claude-code",
+      harnessHomeDir: "~/.claude",
+    };
+
+    const created = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions?format=json`,
+      {
+        ...registration,
+        cwd: "/repo",
+        branch: "main",
+        metadata: { model: "opus" },
+      },
+    );
+    expect(created.status).toBe(201);
+    const createdBlock = jsonBlock(created.text);
+    expect(booleanProp(createdBlock, "created")).toBe(true);
+    const createdSession = objectProp(createdBlock, "session");
+    expect(stringProp(createdSession, "taskId")).toBe(firstTaskId);
+    expect(createdSession.endedAt).toBeNull();
+    expect(createdSession.repositoryPath).toBeNull();
+    const registeredActivity = objectProp(createdBlock, "activity");
+    expect(stringProp(registeredActivity, "eventType")).toBe("session.registered");
+    expect(stringProp(registeredActivity, "actorType")).toBe("agent");
+    expect(stringProp(registeredActivity, "actorRef")).toBe("sess-1");
+
+    // Re-registering is a heartbeat: same row, merged fields, no new activity.
+    const refreshed = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions?format=json`,
+      { ...registration, branch: null },
+    );
+    expect(refreshed.status).toBe(200);
+    const refreshedBlock = jsonBlock(refreshed.text);
+    expect(booleanProp(refreshedBlock, "created")).toBe(false);
+    expect(refreshedBlock).not.toHaveProperty("activity");
+    const refreshedSession = objectProp(refreshedBlock, "session");
+    expect(stringProp(refreshedSession, "id")).toBe(
+      stringProp(createdSession, "id"),
+    );
+    expect(refreshedSession.cwd).toBe("/repo");
+    expect(refreshedSession.branch).toBeNull();
+    expect(refreshedSession.metadata).toEqual({ model: "opus" });
+    expect(stringProp(refreshedSession, "startedAt")).toBe(
+      stringProp(createdSession, "startedAt"),
+    );
+    expect(
+      Date.parse(stringProp(refreshedSession, "lastSeenAt")),
+    ).toBeGreaterThanOrEqual(Date.parse(stringProp(createdSession, "lastSeenAt")));
+
+    // The identity key includes clientType, so another harness gets its own row.
+    const otherClient = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions?format=json`,
+      { ...registration, clientType: "codex", harnessHomeDir: "~/.codex" },
+    );
+    expect(otherClient.status).toBe(201);
+    const onSecondTask = await api(
+      "POST",
+      `/api/agents/tasks/${secondTaskId}/sessions?format=json`,
+      registration,
+    );
+    expect(onSecondTask.status).toBe(201);
+
+    const listed = await api(
+      "GET",
+      `/api/agents/tasks/${firstTaskId}/sessions?format=json`,
+    );
+    expect(listed.status).toBe(200);
+    const listedSessions = arrayProp(jsonBlock(listed.text), "sessions").map(
+      asObject,
+    );
+    expect(listedSessions.map((session) => session.clientType)).toEqual([
+      "codex",
+      "claude-code",
+    ]);
+
+    const activity = await api(
+      "GET",
+      `/api/agents/tasks/${firstTaskId}/activity?format=json&limit=100`,
+    );
+    const eventTypes = arrayProp(jsonBlock(activity.text), "activity").map(
+      (entry) => stringProp(entry, "eventType"),
+    );
+    expect(eventTypes.filter((type) => type === "session.registered")).toHaveLength(2);
+
+    const context = await api(
+      "GET",
+      `/api/agents/tasks/${firstTaskId}/context`,
+    );
+    expect(context.text).toContain("- Sessions: 2.");
+    expect(context.text).toContain("## Sessions");
+    expect(context.text).toContain("`claude-code` `sess-1`: home `~/.claude`, cwd `/repo`");
+
+    const plainRead = jsonBlock(
+      (await api("GET", `/api/agents/tasks/${firstTaskId}?format=json`)).text,
+    );
+    expect(plainRead).not.toHaveProperty("sessions");
+    expect(objectProp(plainRead, "task").sessions).toBe(2);
+    const sessionRead = jsonBlock(
+      (
+        await api(
+          "GET",
+          `/api/agents/tasks/${firstTaskId}?format=json&include=sessions`,
+        )
+      ).text,
+    );
+    expect(arrayProp(sessionRead, "sessions")).toHaveLength(2);
+
+    const lookup = await api(
+      "GET",
+      "/api/agents/sessions/claude-code/sess-1?format=json",
+    );
+    expect(lookup.status).toBe(200);
+    const lookupTasks = arrayProp(jsonBlock(lookup.text), "tasks").map(asObject);
+    expect(lookupTasks.map((task) => task.id).sort()).toEqual(
+      [firstTaskId, secondTaskId].sort(),
+    );
+    expect(stringProp(lookupTasks[0], "projectName")).toBe("test-project");
+
+    const ended = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions/claude-code/sess-1/end?format=json`,
+    );
+    expect(ended.status).toBe(200);
+    const endedBlock = jsonBlock(ended.text);
+    expect(objectProp(endedBlock, "session").endedAt).not.toBeNull();
+    expect(stringProp(objectProp(endedBlock, "activity"), "eventType")).toBe(
+      "session.ended",
+    );
+
+    const endedAgain = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions/claude-code/sess-1/end?format=json`,
+    );
+    expect(endedAgain.status).toBe(200);
+    expect(jsonBlock(endedAgain.text)).not.toHaveProperty("activity");
+    expect(endedAgain.text).toContain("already ended");
+
+    const reopened = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions?format=json`,
+      registration,
+    );
+    expect(objectProp(jsonBlock(reopened.text), "session").endedAt).toBeNull();
+
+    const missing = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions/claude-code/unknown/end`,
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.text).toContain("not_found");
+
+    const invalid = await api(
+      "POST",
+      `/api/agents/tasks/${firstTaskId}/sessions`,
+      { sessionId: "sess-2", clientType: "claude-code" },
+    );
+    expect(invalid.status).toBe(400);
+    expect(invalid.text).toContain("invalid_request");
+
+    await api("POST", `/api/agents/tasks/${secondTaskId}/archive`);
+    const onArchived = await api(
+      "POST",
+      `/api/agents/tasks/${secondTaskId}/sessions`,
+      registration,
+    );
+    expect(onArchived.status).toBe(404);
+    const activeLookup = arrayProp(
+      jsonBlock(
+        (await api("GET", "/api/agents/sessions/claude-code/sess-1?format=json"))
+          .text,
+      ),
+      "tasks",
+    );
+    expect(activeLookup.map((task) => asObject(task).id)).toEqual([firstTaskId]);
+    const archivedLookup = arrayProp(
+      jsonBlock(
+        (
+          await api(
+            "GET",
+            "/api/agents/sessions/claude-code/sess-1?format=json&includeArchived=true",
+          )
+        ).text,
+      ),
+      "tasks",
+    );
+    expect(archivedLookup).toHaveLength(2);
+  });
+
+  it("round-trips session ids that need URL encoding", async () => {
+    const { projectId, boardId } = await createProjectAndBoard();
+    const taskId = await createTask(projectId, boardId, { title: "Encoded" });
+    const sessionId = "run 42/attempt#1";
+
+    const created = await api(
+      "POST",
+      `/api/agents/tasks/${taskId}/sessions?format=json`,
+      { sessionId, clientType: "custom harness", harnessHomeDir: "/home/me/.h" },
+    );
+    expect(created.status).toBe(201);
+    expect(created.text).toContain(
+      `/sessions/custom%20harness/${encodeURIComponent(sessionId)}/end`,
+    );
+
+    const lookup = await api(
+      "GET",
+      `/api/agents/sessions/${encodeURIComponent("custom harness")}/${encodeURIComponent(sessionId)}?format=json`,
+    );
+    expect(arrayProp(jsonBlock(lookup.text), "tasks")).toHaveLength(1);
+
+    const ended = await api(
+      "POST",
+      `/api/agents/tasks/${taskId}/sessions/${encodeURIComponent("custom harness")}/${encodeURIComponent(sessionId)}/end`,
+    );
+    expect(ended.status).toBe(200);
+  });
+
   async function createProjectAndBoard() {
     const project = objectProp(
       jsonBlock(

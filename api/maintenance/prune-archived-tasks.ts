@@ -21,6 +21,7 @@ export interface PruneCounts {
   comments: number;
   activity: number;
   attachments: number;
+  sessions: number;
   searchDocuments: number;
 }
 
@@ -49,6 +50,7 @@ const zeroCounts = (): PruneCounts => ({
   comments: 0,
   activity: 0,
   attachments: 0,
+  sessions: 0,
   searchDocuments: 0,
 });
 
@@ -130,6 +132,10 @@ function countArchivedTaskGraph(sqlite: BetterSqlite3.Database): PruneCounts {
     attachments: count(
       sqlite,
       "SELECT count(*) AS count FROM task_attachments WHERE task_id IN (SELECT id FROM tasks WHERE archived_at IS NOT NULL)",
+    ),
+    sessions: count(
+      sqlite,
+      "SELECT count(*) AS count FROM task_sessions WHERE task_id IN (SELECT id FROM tasks WHERE archived_at IS NOT NULL)",
     ),
     searchDocuments: count(
       sqlite,

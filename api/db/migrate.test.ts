@@ -145,7 +145,8 @@ describe("runMigrations", () => {
       databasePath,
       migrationsDir: REPO_MIGRATIONS_DIR,
     });
-    expect(result.applied).toEqual([PROMPT_LIBRARIES_MIGRATION]);
+    // Later migrations apply after 0007 too; only its position matters here.
+    expect(result.applied[0]).toBe(PROMPT_LIBRARIES_MIGRATION);
     expect(result.skipped).toEqual(earlier);
 
     client = createDatabaseClient(databasePath);

@@ -521,6 +521,84 @@ Response:
 Deletes an attachment record for the task, removes the uploaded file
 best-effort, and appends an `attachment.deleted` activity entry.
 
+## Task Sessions
+
+A task session records an agent harness session registered against a task. Rows
+are unique per `(taskId, clientType, sessionId)`. See `docs/tasks-and-boards.md`
+for the model and `docs/agent-api.md` for the agent routes, including the
+reverse lookup from a session to its tasks.
+
+Session fields:
+
+- `id`
+- `projectId`
+- `boardId`
+- `taskId`
+- `sessionId`
+- `clientType`
+- `harnessHomeDir`
+- `cwd`
+- `repositoryPath`
+- `branch`
+- `metadata`
+- `startedAt`
+- `lastSeenAt`
+- `endedAt`
+- `createdAt`
+- `updatedAt`
+
+### `GET /api/tasks/:taskId/sessions`
+
+Lists sessions registered on a task in registration order.
+
+### `POST /api/tasks/:taskId/sessions`
+
+Registers a session on an active task, or refreshes the existing row for the
+same `clientType` and `sessionId`.
+
+Request:
+
+```json
+{
+  "sessionId": "0f6c3c1e-…",
+  "clientType": "claude-code",
+  "harnessHomeDir": "~/.claude",
+  "cwd": "/Users/me/src/repo",
+  "repositoryPath": "/Users/me/src/repo",
+  "branch": "main",
+  "startedAt": "2026-11-08T10:00:00.000Z",
+  "metadata": {}
+}
+```
+
+`sessionId`, `clientType`, and `harnessHomeDir` are required; `clientType` is a
+free string such as `claude-code` or `codex`. Paths are stored as sent, without
+`~` expansion. `startedAt` is an optional ISO timestamp used only by the first
+registration and defaults to the registration time.
+
+Response status: `201` for a first registration, `200` for a re-registration.
+
+Response:
+
+```json
+{
+  "session": {},
+  "created": true,
+  "activity": {}
+}
+```
+
+A first registration appends a `session.registered` activity entry. A
+re-registration updates `lastSeenAt`, returns `activity: null`, keeps omitted
+optional fields, clears fields sent as `null`, replaces `metadata` when it is
+provided, and reopens an ended session by clearing `endedAt`.
+
+### `POST /api/tasks/:taskId/sessions/:clientType/:sessionId/end`
+
+Sets `endedAt` and `lastSeenAt` on the session and appends a `session.ended`
+activity entry. Ending an already-ended session changes nothing and returns
+`activity: null`. Unknown sessions return `404`.
+
 ## Comments, Activity, And Context
 
 Comment fields:
@@ -633,7 +711,9 @@ Response:
   "board": {},
   "task": {},
   "comments": [],
-  "activity": []
+  "activity": [],
+  "attachments": [],
+  "sessions": []
 }
 ```
 

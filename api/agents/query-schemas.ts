@@ -9,6 +9,7 @@ const agentIncludes = [
   "metadata",
   "description",
   "externalReferences",
+  "sessions",
 ] as const;
 const taskStatuses = [
   "pending",

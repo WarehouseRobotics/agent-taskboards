@@ -9,6 +9,7 @@ import {
 import {
   commentCreateSchema,
   includeArchivedQuerySchema,
+  sessionRegisterSchema,
   taskCreateSchema,
   taskMoveSchema,
   taskUpdateSchema,
@@ -19,6 +20,7 @@ import {
   serializeBoard,
   serializeComment,
   serializeProject,
+  serializeSession,
   serializeTask,
 } from "../models/serializers.js";
 import type { ApiServices } from "../services/index.js";
@@ -181,11 +183,46 @@ export function registerTaskRoutes(app: Express, services: ApiServices) {
     }),
   );
 
+  app.get("/api/tasks/:taskId/sessions", (req, res) => {
+    const sessions = services.sessions.listForTask(req.params.taskId);
+    res.json({ sessions: sessions.map(serializeSession) });
+  });
+
+  app.post("/api/tasks/:taskId/sessions", (req, res) => {
+    const body = parseBody(req, sessionRegisterSchema);
+    const registered = services.sessions.register(req.params.taskId, body);
+
+    res.status(registered.created ? 201 : 200).json({
+      session: serializeSession(registered.session),
+      created: registered.created,
+      activity: registered.activity
+        ? serializeActivity(registered.activity)
+        : null,
+    });
+  });
+
+  app.post(
+    "/api/tasks/:taskId/sessions/:clientType/:sessionId/end",
+    (req, res) => {
+      const ended = services.sessions.end(
+        req.params.taskId,
+        req.params.clientType.trim(),
+        req.params.sessionId.trim(),
+      );
+
+      res.json({
+        session: serializeSession(ended.session),
+        activity: ended.activity ? serializeActivity(ended.activity) : null,
+      });
+    },
+  );
+
   app.get("/api/tasks/:taskId/context", (req, res) => {
     const context = services.comments.getTaskContext(req.params.taskId);
     const attachments = services.attachments.listTaskAttachments(
       req.params.taskId,
     );
+    const sessions = services.sessions.listForTask(req.params.taskId);
 
     res.json({
       project: serializeProject(context.project),
@@ -194,6 +231,7 @@ export function registerTaskRoutes(app: Express, services: ApiServices) {
       comments: context.comments.map(serializeComment),
       activity: context.activity.map(serializeActivity),
       attachments: attachments.map(serializeAttachment),
+      sessions: sessions.map(serializeSession),
     });
   });
 }

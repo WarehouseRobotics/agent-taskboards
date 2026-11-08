@@ -32,6 +32,7 @@ Included in a checkpoint:
 - task comments
 - task activity entries
 - task attachment records
+- task session records
 
 Attachment records are included, but uploaded file payloads are not embedded in
 the checkpoint. Restore must preserve uploaded files on disk so checkpointed
@@ -76,7 +77,8 @@ is restored, so restoring an older checkpoint must not delete newer
 checkpoints.
 
 `summary` should include counts useful for list views, such as columns, tasks,
-archived tasks, comments, activity entries, and attachment records.
+archived tasks, comments, activity entries, attachment records, and session
+records.
 
 ## Snapshot Shape
 
@@ -91,6 +93,11 @@ At minimum, the snapshot payload stores:
 - comments grouped by task or carrying parent IDs
 - activity entries grouped by task or carrying parent IDs
 - attachment records grouped by task or carrying parent IDs
+- session records carrying parent IDs
+
+The current snapshot version is `2`, which added `sessions`. Version `1`
+snapshots, saved before sessions existed, still restore and are read as having
+no sessions, so restoring one clears the board's current session records.
 
 Snapshots must include original object IDs. Implementations may choose the
 exact JSON nesting, but the restore path must validate that every child record
@@ -98,7 +105,8 @@ belongs to the checkpoint's `projectId` and `boardId`, and that task-adjacent
 records reference tasks present in the snapshot.
 
 Duplicate IDs inside a single snapshot are invalid checkpoint data and should
-fail restore with `invalid_state`.
+fail restore with `invalid_state`. So is a snapshot that registers the same
+`(taskId, clientType, sessionId)` session twice.
 
 ## Save Semantics
 
@@ -132,6 +140,7 @@ Restore replaces:
 - task comments
 - task activity entries
 - task attachment records whose files still exist
+- task session records
 
 Restore does not replace:
 

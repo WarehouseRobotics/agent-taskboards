@@ -8,6 +8,7 @@ import { MaintenanceService } from "./maintenance-service.js";
 import { ProjectService } from "./project-service.js";
 import { PromptService } from "./prompt-service.js";
 import { SearchService, type EmbeddingModel } from "./search-service.js";
+import { SessionService } from "./session-service.js";
 import { TaskService } from "./task-service.js";
 import type { TaskIdSuffixGenerator } from "./task-id.js";
 
@@ -18,6 +19,7 @@ export interface ApiServices {
   tasks: TaskService;
   comments: CommentService;
   attachments: AttachmentService;
+  sessions: SessionService;
   activity: ActivityService;
   search: SearchService;
   maintenance: MaintenanceService;
@@ -40,6 +42,7 @@ export function createServices(
     taskIdSuffixGenerator: options.taskIdSuffixGenerator,
   });
   const attachments = new AttachmentService(databaseClient, tasks);
+  const sessions = new SessionService(databaseClient, tasks);
   const checkpoints = new CheckpointService(
     databaseClient,
     projects,
@@ -64,6 +67,7 @@ export function createServices(
     tasks,
     comments,
     attachments,
+    sessions,
     activity,
     search,
     maintenance,

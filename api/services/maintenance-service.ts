@@ -241,6 +241,33 @@ const canonicalTables = [
       "a.created_at",
     ],
   },
+  {
+    table: "task_sessions s",
+    projectId: "s.project_id",
+    boardId: "s.board_id",
+    joins:
+      "JOIN tasks t ON t.id = s.task_id JOIN boards b ON b.id = s.board_id JOIN projects p ON p.id = s.project_id",
+    archived:
+      "p.archived_at IS NOT NULL OR b.archived_at IS NOT NULL OR t.archived_at IS NOT NULL",
+    columns: [
+      "s.id",
+      "s.project_id",
+      "s.board_id",
+      "s.task_id",
+      "s.session_id",
+      "s.client_type",
+      "s.harness_home_dir",
+      "s.cwd",
+      "s.repository_path",
+      "s.branch",
+      "s.metadata",
+      "s.started_at",
+      "s.last_seen_at",
+      "s.ended_at",
+      "s.created_at",
+      "s.updated_at",
+    ],
+  },
 ] as const;
 
 const searchDocumentTable = {

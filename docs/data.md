@@ -118,6 +118,12 @@ null include:
 - comment `authorRef`
 - activity `actorName`
 - activity `actorRef`
+- session `cwd`, `repositoryPath`, and `branch`
+- session `endedAt` (a timestamp; `null` while the session is open)
+
+Session registration treats an omitted optional field as "keep the stored
+value" and an explicit `null` as "clear it", because re-registering the same
+session updates its existing row.
 
 PATCH endpoints reject empty request bodies. Unknown or invalid enum values are
 rejected with `invalid_request`.
@@ -135,6 +141,9 @@ Supported actor and author types:
 ```text
 human, agent, system
 ```
+
+Session `clientType` is a free string, not an enum, so new harnesses need no
+schema change. Examples: `claude-code`, `codex`, `cursor`.
 
 Search document source types:
 
@@ -159,6 +168,7 @@ scoping and search:
 - tasks store `projectId`, `boardId`, and `columnId`
 - comments store `projectId`, `boardId`, and `taskId`
 - activity entries store `projectId`, `boardId`, and `taskId`
+- attachments and sessions store `projectId`, `boardId`, and `taskId`
 - search documents may store `projectId`, `boardId`, and `taskId`
 
 Foreign keys cascade on hard deletion. Normal API flows archive projects,
@@ -177,7 +187,7 @@ their own archive state; they remain attached to their task.
 Maintenance storage reporting applies inherited archive state. A board and all
 of its descendants are reported as archived when its project or the board is
 archived. Task-owned rows, including comments, activity, attachment metadata,
-search documents, and vector chunks, are reported as archived when the project,
+session records, search documents, and vector chunks, are reported as archived when the project,
 board, or task is archived. This is the same ancestor visibility rule used by
 semantic search.
 
@@ -187,7 +197,7 @@ semantic search.
 project and board:
 
 - canonical data is the stored payload of project, board, column, checkpoint,
-  task, comment, activity, and attachment metadata rows
+  task, comment, activity, attachment metadata, and session rows
 - text and blob values use their UTF-8/blob byte length; integer values use the
   corresponding SQLite serial integer width
 - embedding data includes search-document payload and sqlite-vec's allocated
@@ -219,8 +229,17 @@ The current schema contains:
 - `tasks`
 - `task_comments`
 - `task_activity`
+- `task_attachments`
+- `task_sessions`
+- `board_checkpoints`
+- `prompt_libraries`, `prompt_categories`, `prompts`, `prompt_category_links`
 - `search_documents`
 - `schema_migrations`
+
+`task_sessions` has a unique index on `(task_id, client_type, session_id)`,
+which is the identity a registration upserts on, plus indexes on
+`(task_id, created_at)` for per-task listing and `(client_type, session_id)` for
+the reverse lookup from a session to its tasks.
 
 `schema_migrations` is maintained by the runtime migration runner and records
 applied SQL files and checksums. The runner keeps SQLite foreign keys off for

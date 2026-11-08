@@ -13,6 +13,7 @@ import {
   taskActivity,
   taskAttachments,
   taskComments,
+  taskSessions,
   tasks,
 } from "../db/schema.js";
 import { MaintenanceService } from "./maintenance-service.js";
@@ -218,6 +219,55 @@ describe("MaintenanceService", () => {
     expect(report.projects.reduce((sum, project) => sum + project.totalBytes, 0)).toBe(
       report.database.attributedBytes,
     );
+  });
+
+  it("attributes task sessions to their board and inherits task archive state", () => {
+    const project = client.db
+      .insert(projects)
+      .values({ id: "project-sessions", name: "session-project" })
+      .returning()
+      .get();
+    const board = insertBoard(project.id, "board-sessions", "session-board");
+    const column = insertColumn(board.id, "column-sessions");
+    const activeTask = insertTask({
+      id: "task-session-active",
+      projectId: project.id,
+      boardId: board.id,
+      columnId: column.id,
+    });
+    const archivedTask = insertTask({
+      id: "task-session-archived",
+      projectId: project.id,
+      boardId: board.id,
+      columnId: column.id,
+      archivedAt: new Date("2026-08-28T10:00:00.000Z"),
+    });
+    const before = maintenance.getStorageReport();
+    const boardBefore = before.projects[0]?.boards[0];
+
+    for (const [task, size] of [
+      [activeTask, 4_000],
+      [archivedTask, 6_000],
+    ] as const) {
+      client.db.insert(taskSessions).values({
+        projectId: project.id,
+        boardId: board.id,
+        taskId: task.id,
+        sessionId: `session-${task.id}`,
+        clientType: "claude-code",
+        harnessHomeDir: "~/.claude",
+        metadata: { padding: "x".repeat(size) },
+      }).run();
+    }
+
+    const boardAfter = maintenance.getStorageReport().projects[0]?.boards[0];
+    expect(
+      (boardAfter?.active.dataBytes ?? 0) - (boardBefore?.active.dataBytes ?? 0),
+    ).toBeGreaterThan(4_000);
+    expect(
+      (boardAfter?.archived.dataBytes ?? 0) -
+        (boardBefore?.archived.dataBytes ?? 0),
+    ).toBeGreaterThan(6_000);
   });
 
   function insertBoard(

@@ -12,11 +12,11 @@ permission boundaries in the v1 model.
 The ownership hierarchy is:
 
 ```text
-project -> board -> task -> comments/activity
+project -> board -> task -> comments/activity/attachments/sessions
 ```
 
 A project owns boards. A board owns workflow columns and tasks. A task owns its
-comments and activity entries. Child records carry parent IDs so agents can cite
+comments, activity entries, attachments, and registered sessions. Child records carry parent IDs so agents can cite
 and validate context without relying on UI state.
 
 ## Projects
@@ -170,6 +170,31 @@ The UI may preview attachments when the content type is useful for direct
 inspection. In particular, `image/*` attachments render as compact thumbnails in
 the task detail panel using the original uploaded file.
 
+## Sessions
+
+A session record links an AI agent harness session, such as a Claude Code or
+Codex session, to a task it worked on. It lets a human reopen the session from
+the task, and lets an agent find the tasks a session touched. A session that
+works on several tasks registers once per task.
+
+Session concepts:
+
+- durable row ID
+- parent project, board, and task IDs
+- harness `sessionId` and free-form `clientType` (for example `claude-code`)
+- `harnessHomeDir`: the harness home directory, for example `~/.claude`
+- optional `cwd`, `repositoryPath`, and `branch`
+- open-ended metadata for harness-specific extras
+- `startedAt`, `lastSeenAt`, and optional `endedAt` timestamps
+- creation and update timestamps
+
+A task has at most one record per `(clientType, sessionId)`. Registering again
+updates that record and its `lastSeenAt` instead of adding a row, and reopens a
+session that had ended. Ending a session sets `endedAt`. Registering and ending
+need an active task. Sessions are not search documents. They move with their
+task between boards, are included in board checkpoints, and are deleted only
+with their task, board, or project.
+
 ## Comments
 
 Comments are durable notes authored by humans or agents. They preserve context
@@ -222,6 +247,14 @@ Current generated event types:
 - `task.completed`
 - `task.archived`
 - `comment.created`
+- `comment.deleted`
+- `attachment.created`
+- `attachment.deleted`
+- `session.registered` (first registration of a session on the task only)
+- `session.ended`
+
+Session activity is attributed to the agent: `actorType` is `agent`,
+`actorName` is the session's `clientType`, and `actorRef` is its `sessionId`.
 
 Supported actor types are:
 

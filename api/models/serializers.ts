@@ -11,6 +11,7 @@ import type {
   TaskActivity,
   TaskAttachment,
   TaskComment,
+  TaskSession,
 } from "../db/schema.js";
 import type { ProjectActivityFeedItem } from "../services/activity-service.js";
 import { isDefaultLibrary } from "../services/prompt-service.js";
@@ -202,6 +203,27 @@ export function serializeAgentAttachment(attachment: TaskAttachment) {
     contentType: attachment.contentType,
     sizeBytes: attachment.sizeBytes,
     createdAt: serializeDate(attachment.createdAt),
+  };
+}
+
+export function serializeSession(session: TaskSession) {
+  return {
+    id: session.id,
+    projectId: session.projectId,
+    boardId: session.boardId,
+    taskId: session.taskId,
+    sessionId: session.sessionId,
+    clientType: session.clientType,
+    harnessHomeDir: session.harnessHomeDir,
+    cwd: session.cwd,
+    repositoryPath: session.repositoryPath,
+    branch: session.branch,
+    metadata: session.metadata,
+    startedAt: serializeDate(session.startedAt),
+    lastSeenAt: serializeDate(session.lastSeenAt),
+    endedAt: serializeDate(session.endedAt),
+    createdAt: serializeDate(session.createdAt),
+    updatedAt: serializeDate(session.updatedAt),
   };
 }
 

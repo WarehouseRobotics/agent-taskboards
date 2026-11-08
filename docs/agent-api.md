@@ -104,7 +104,7 @@ Read endpoints accept:
 
 ```text
 ?view=brief|normal|full
-?include=comments,activity,metadata,description,externalReferences
+?include=comments,activity,metadata,description,externalReferences,sessions
 ```
 
 Default `view`: `normal`.
@@ -125,6 +125,7 @@ Default `view`: `normal`.
 - `activity`
 - `metadata`
 - `externalReferences`
+- `sessions`
 
 If `include` conflicts with `view`, explicit `include` wins. For example,
 `view=brief&include=comments` returns a brief task summary with bounded comment
@@ -361,7 +362,9 @@ Default `normal` view should include:
 
 Comments and activity are listed only with `include=comments`,
 `include=activity`, or `view=full`, newest first and capped by `commentLimit`
-and `activityLimit`.
+and `activityLimit`. Registered sessions are listed only with
+`include=sessions` or `view=full`; the task summary always carries the session
+count.
 
 ### `PATCH /api/agents/tasks/:taskId`
 
@@ -417,6 +420,58 @@ The response should include the task ID and title, attachment ID, durable
 Agent delete is intentionally not exposed; use the canonical JSON API or UI for
 attachment deletion.
 
+## Sessions
+
+Agents register the harness session they are working in against a task, so the
+session can be reopened from the task and the task found from the session. See
+`docs/tasks-and-boards.md` for the model. Session rows are identified by
+`(taskId, clientType, sessionId)`; `clientType` and `sessionId` appear URL-encoded
+in paths.
+
+### `POST /api/agents/tasks/:taskId/sessions`
+
+Registers a session on an active task, or refreshes it when it is already
+registered. Body:
+
+```json
+{
+  "sessionId": "0f6c3c1e-…",
+  "clientType": "claude-code",
+  "harnessHomeDir": "~/.claude",
+  "cwd": "/Users/me/src/repo",
+  "repositoryPath": "/Users/me/src/repo",
+  "branch": "main",
+  "startedAt": "2026-11-08T10:00:00.000Z",
+  "metadata": {}
+}
+```
+
+`sessionId`, `clientType`, and `harnessHomeDir` are required. A first
+registration returns `201` with `created: true` and a `session.registered`
+activity entry. Registering again returns `200` with `created: false`, updates
+`lastSeenAt`, and appends no activity. On re-registration, omitted optional
+fields keep their stored values, `null` clears them, `metadata` is replaced when
+provided, `startedAt` is ignored, and an ended session is reopened
+(`endedAt` becomes `null`).
+
+### `GET /api/agents/tasks/:taskId/sessions`
+
+Lists sessions registered on a task, newest registration first. Archived tasks
+need `includeArchived=true`.
+
+### `POST /api/agents/tasks/:taskId/sessions/:clientType/:sessionId/end`
+
+Sets `endedAt` on a registered session and appends a `session.ended` activity
+entry. Ending an already-ended session changes nothing and returns no activity.
+Unknown sessions return `not_found`.
+
+### `GET /api/agents/sessions/:clientType/:sessionId`
+
+Reverse lookup: lists every task the session is registered on, most recently
+seen first, with project and board identity and the session row for that task.
+Tasks on archived projects, boards, or tasks are hidden unless
+`includeArchived=true`.
+
 ## Comments, Activity, And Context
 
 ### `GET /api/agents/tasks/:taskId/context`
@@ -430,8 +485,8 @@ Returns task context for handoff or implementation. Supports:
 ?activityLimit=20
 ```
 
-Default behavior includes the task, parent project and board, attachments, and
-comment and activity counts. Comments and activity are listed only with
+Default behavior includes the task, parent project and board, attachments,
+registered sessions, and comment and activity counts. Comments and activity are listed only with
 explicit `include` or `view=full`; they come newest first, capped by
 `commentLimit` and `activityLimit`, with a truncation notice that points to the
 next page of older entries.
@@ -567,5 +622,7 @@ HTTP status codes should also match the canonical JSON API.
   `/api/agents` while preserving canonical state-transition rules.
 - An agent can upload task attachments through `/api/agents` and receive a
   durable path suitable for follow-up context.
+- An agent can register the same session on a task twice and get one row back,
+  list a task's sessions, and look tasks up from a session.
 - Large boards and chatty tasks return clear truncation notices and exact next
   calls instead of overflowing the response.

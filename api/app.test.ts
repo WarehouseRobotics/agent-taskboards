@@ -24,6 +24,7 @@ import {
   taskActivity,
   taskAttachments,
   taskComments,
+  taskSessions,
   tasks,
 } from "./db/schema.js";
 import {
@@ -2106,7 +2107,7 @@ describe("starter API", () => {
     expect(readResponse.status).toBe(200);
     const readCheckpoint = objectProp(readResponse.body, "checkpoint");
     const snapshot = objectProp(readCheckpoint, "snapshot");
-    expect(numberProp(snapshot, "version")).toBe(1);
+    expect(numberProp(snapshot, "version")).toBe(2);
     expect(arrayProp(snapshot, "columns")).toHaveLength(6);
     expect(arrayProp(snapshot, "tasks")).toHaveLength(1);
     expect(arrayProp(snapshot, "comments")).toHaveLength(1);
@@ -2369,6 +2370,248 @@ describe("starter API", () => {
     expect(
       client.db.select().from(tasks).where(eq(tasks.id, markerTaskId)).all(),
     ).toHaveLength(1);
+  });
+
+  it("registers task sessions through the REST routes and includes them in context", async () => {
+    const { projectId, boardId } = await createProjectAndBoard();
+    const taskId = stringProp(
+      objectProp(
+        (
+          await api("POST", `/api/projects/${projectId}/boards/${boardId}/tasks`, {
+            title: "Session task",
+          })
+        ).body,
+        "task",
+      ),
+      "id",
+    );
+    const registration = {
+      sessionId: "sess-rest",
+      clientType: "codex",
+      harnessHomeDir: "~/.codex",
+      repositoryPath: "/repo",
+      startedAt: "2026-11-01T10:00:00.000Z",
+    };
+
+    const created = await api("POST", `/api/tasks/${taskId}/sessions`, registration);
+    expect(created.status).toBe(201);
+    expect(booleanProp(created.body, "created")).toBe(true);
+    const session = objectProp(created.body, "session");
+    expect(stringProp(session, "startedAt")).toBe("2026-11-01T10:00:00.000Z");
+    expect(stringProp(session, "projectId")).toBe(projectId);
+    expect(stringProp(session, "boardId")).toBe(boardId);
+    expect(session.cwd).toBeNull();
+    expect(session.metadata).toEqual({});
+    expect(
+      stringProp(objectProp(created.body, "activity"), "eventType"),
+    ).toBe("session.registered");
+
+    const again = await api("POST", `/api/tasks/${taskId}/sessions`, {
+      ...registration,
+      startedAt: "2026-11-02T10:00:00.000Z",
+    });
+    expect(again.status).toBe(200);
+    expect(asObject(again.body).activity).toBeNull();
+    // startedAt is fixed at first registration.
+    expect(stringProp(objectProp(again.body, "session"), "startedAt")).toBe(
+      "2026-11-01T10:00:00.000Z",
+    );
+
+    const invalid = await api("POST", `/api/tasks/${taskId}/sessions`, {
+      ...registration,
+      startedAt: "yesterday",
+    });
+    expect(invalid.status).toBe(400);
+
+    const listed = await api("GET", `/api/tasks/${taskId}/sessions`);
+    expect(arrayProp(listed.body, "sessions")).toHaveLength(1);
+
+    const ended = await api(
+      "POST",
+      `/api/tasks/${taskId}/sessions/codex/sess-rest/end`,
+    );
+    expect(ended.status).toBe(200);
+    expect(objectProp(ended.body, "session").endedAt).not.toBeNull();
+    expect(stringProp(objectProp(ended.body, "activity"), "eventType")).toBe(
+      "session.ended",
+    );
+
+    const context = await api("GET", `/api/tasks/${taskId}/context`);
+    const contextSessions = arrayProp(context.body, "sessions").map(asObject);
+    expect(contextSessions.map((item) => item.sessionId)).toEqual(["sess-rest"]);
+    expect(
+      arrayProp(context.body, "activity").map((item) =>
+        stringProp(asObject(item), "eventType"),
+      ),
+    ).toEqual(["task.created", "session.registered", "session.ended"]);
+
+    if (!client) {
+      throw new Error("Expected test database client");
+    }
+    expect(
+      client.db.select().from(taskSessions).where(eq(taskSessions.taskId, taskId)).all(),
+    ).toHaveLength(1);
+  });
+
+  it("keeps sessions with their task across board moves and checkpoint restores", async () => {
+    const { projectId, boardId } = await createProjectAndBoard();
+    const taskId = stringProp(
+      objectProp(
+        (
+          await api("POST", `/api/projects/${projectId}/boards/${boardId}/tasks`, {
+            title: "Checkpointed session task",
+          })
+        ).body,
+        "task",
+      ),
+      "id",
+    );
+    await api("POST", `/api/tasks/${taskId}/sessions`, {
+      sessionId: "kept",
+      clientType: "claude-code",
+      harnessHomeDir: "~/.claude",
+      metadata: { note: "before checkpoint" },
+    });
+
+    const checkpoint = objectProp(
+      (
+        await api(
+          "POST",
+          `/api/projects/${projectId}/boards/${boardId}/checkpoints`,
+          { name: "With sessions" },
+        )
+      ).body,
+      "checkpoint",
+    );
+    expect(numberProp(objectProp(checkpoint, "summary"), "sessions")).toBe(1);
+    const checkpointId = stringProp(checkpoint, "id");
+
+    await api("POST", `/api/tasks/${taskId}/sessions/claude-code/kept/end`);
+    await api("POST", `/api/tasks/${taskId}/sessions`, {
+      sessionId: "dropped",
+      clientType: "claude-code",
+      harnessHomeDir: "~/.claude",
+    });
+
+    const restore = await api(
+      "POST",
+      `/api/projects/${projectId}/boards/${boardId}/checkpoints/${checkpointId}/restore`,
+    );
+    expect(restore.status).toBe(200);
+    const restored = arrayProp(
+      (await api("GET", `/api/tasks/${taskId}/sessions`)).body,
+      "sessions",
+    ).map(asObject);
+    expect(restored.map((item) => item.sessionId)).toEqual(["kept"]);
+    expect(restored[0].endedAt).toBeNull();
+    expect(restored[0].metadata).toEqual({ note: "before checkpoint" });
+
+    const otherBoardId = stringProp(
+      objectProp(
+        (
+          await api("POST", `/api/projects/${projectId}/boards`, {
+            name: "session-target",
+          })
+        ).body,
+        "board",
+      ),
+      "id",
+    );
+    const move = await api("POST", `/api/tasks/${taskId}/move`, {
+      boardId: otherBoardId,
+    });
+    expect(move.status).toBe(200);
+    if (!client) {
+      throw new Error("Expected test database client");
+    }
+    expect(
+      client.db
+        .select({ boardId: taskSessions.boardId })
+        .from(taskSessions)
+        .where(eq(taskSessions.taskId, taskId))
+        .all(),
+    ).toEqual([{ boardId: otherBoardId }]);
+
+    // Restoring the old board again remaps the moved task, and its session
+    // follows the new task id instead of colliding with the moved row.
+    const remapRestore = await api(
+      "POST",
+      `/api/projects/${projectId}/boards/${boardId}/checkpoints/${checkpointId}/restore`,
+    );
+    expect(remapRestore.status).toBe(200);
+    const mappings = objectProp(remapRestore.body, "idMappings");
+    const remappedTaskId = stringProp(objectProp(mappings, "tasks"), taskId);
+    expect(objectProp(mappings, "sessions")).toBeDefined();
+    const remappedSessions = arrayProp(
+      (await api("GET", `/api/tasks/${remappedTaskId}/sessions`)).body,
+      "sessions",
+    ).map(asObject);
+    expect(remappedSessions.map((item) => item.sessionId)).toEqual(["kept"]);
+    expect(stringProp(remappedSessions[0], "boardId")).toBe(boardId);
+  });
+
+  it("restores version 1 checkpoints as having no sessions", async () => {
+    const { projectId, boardId } = await createProjectAndBoard();
+    const taskId = stringProp(
+      objectProp(
+        (
+          await api("POST", `/api/projects/${projectId}/boards/${boardId}/tasks`, {
+            title: "Legacy checkpoint task",
+          })
+        ).body,
+        "task",
+      ),
+      "id",
+    );
+    const checkpointId = stringProp(
+      objectProp(
+        (
+          await api(
+            "POST",
+            `/api/projects/${projectId}/boards/${boardId}/checkpoints`,
+            { name: "Legacy" },
+          )
+        ).body,
+        "checkpoint",
+      ),
+      "id",
+    );
+
+    if (!client) {
+      throw new Error("Expected test database client");
+    }
+    const checkpoint = client.db
+      .select()
+      .from(boardCheckpoints)
+      .where(eq(boardCheckpoints.id, checkpointId))
+      .get();
+    if (!checkpoint) {
+      throw new Error("Expected checkpoint row");
+    }
+    const legacySnapshot: Record<string, unknown> = {
+      ...asObject(checkpoint.snapshot),
+    };
+    delete legacySnapshot.sessions;
+    client.db
+      .update(boardCheckpoints)
+      .set({ snapshot: { ...legacySnapshot, version: 1 }, snapshotVersion: 1 })
+      .where(eq(boardCheckpoints.id, checkpointId))
+      .run();
+
+    await api("POST", `/api/tasks/${taskId}/sessions`, {
+      sessionId: "after-legacy",
+      clientType: "claude-code",
+      harnessHomeDir: "~/.claude",
+    });
+
+    const restore = await api(
+      "POST",
+      `/api/projects/${projectId}/boards/${boardId}/checkpoints/${checkpointId}/restore`,
+    );
+    expect(restore.status).toBe(200);
+    expect(
+      arrayProp((await api("GET", `/api/tasks/${taskId}/sessions`)).body, "sessions"),
+    ).toHaveLength(0);
   });
 
   it("searches indexed boards, tasks, and comments and respects archived filters", async () => {

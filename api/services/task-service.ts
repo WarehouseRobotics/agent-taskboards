@@ -3,6 +3,7 @@ import type { DatabaseClient } from "../db/client.js";
 import {
   boardColumns,
   taskAttachments,
+  taskSessions,
   taskComments,
   searchDocuments,
   type BoardColumn,
@@ -297,6 +298,10 @@ export class TaskService {
         tx.update(taskAttachments)
           .set({ boardId: targetBoardId })
           .where(eq(taskAttachments.taskId, task.id))
+          .run();
+        tx.update(taskSessions)
+          .set({ boardId: targetBoardId })
+          .where(eq(taskSessions.taskId, task.id))
           .run();
         tx.update(searchDocuments)
           .set({ boardId: targetBoardId })

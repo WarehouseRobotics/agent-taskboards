@@ -158,6 +158,19 @@ export const commentCreateSchema = z.object({
   metadata: jsonObjectSchema.optional(),
 });
 
+// Re-registration merges: an omitted optional field keeps its stored value,
+// an explicit null clears it, and metadata is replaced when provided.
+export const sessionRegisterSchema = z.object({
+  sessionId: requiredString,
+  clientType: requiredString,
+  harnessHomeDir: requiredString,
+  cwd: nullableString.optional(),
+  repositoryPath: nullableString.optional(),
+  branch: nullableString.optional(),
+  startedAt: z.string().datetime({ offset: true }).optional(),
+  metadata: jsonObjectSchema.optional(),
+});
+
 // Prompt bodies keep meaningful leading/trailing whitespace, so validate
 // without transforming the value.
 const promptBodySchema = z
@@ -348,6 +361,7 @@ export type TaskCreateInput = z.infer<typeof taskCreateSchema>;
 export type TaskUpdateInput = z.infer<typeof taskUpdateSchema>;
 export type TaskMoveInput = z.infer<typeof taskMoveSchema>;
 export type CommentCreateInput = z.infer<typeof commentCreateSchema>;
+export type SessionRegisterInput = z.infer<typeof sessionRegisterSchema>;
 export type ActivityQuery = z.infer<typeof activityQuerySchema>;
 export type SearchInput = z.infer<typeof searchSchema>;
 export type SearchLabelMatch = (typeof searchLabelMatchModes)[number];

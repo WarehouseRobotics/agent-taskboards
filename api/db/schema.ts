@@ -304,6 +304,49 @@ export const taskAttachments = sqliteTable(
   }),
 );
 
+// One row per (task, clientType, sessionId): an agent harness session that
+// registered itself against a task. Re-registering upserts the same row.
+export const taskSessions = sqliteTable(
+  "task_sessions",
+  {
+    id: id(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    clientType: text("client_type").notNull(),
+    harnessHomeDir: text("harness_home_dir").notNull(),
+    cwd: text("cwd"),
+    repositoryPath: text("repository_path"),
+    branch: text("branch"),
+    metadata: jsonObject("metadata"),
+    startedAt: timestamp("started_at"),
+    lastSeenAt: timestamp("last_seen_at"),
+    endedAt: nullableTimestamp("ended_at"),
+    createdAt: timestamp("created_at"),
+    updatedAt: updatedTimestamp(),
+  },
+  (table) => ({
+    taskCreatedIdx: index("task_sessions_task_created_idx").on(
+      table.taskId,
+      table.createdAt,
+    ),
+    clientSessionIdx: index("task_sessions_client_session_idx").on(
+      table.clientType,
+      table.sessionId,
+    ),
+    taskClientSessionUnique: uniqueIndex(
+      "task_sessions_task_client_session_unique",
+    ).on(table.taskId, table.clientType, table.sessionId),
+  }),
+);
+
 // Prompt libraries own categories and prompts. The Default library is the
 // one whose default_key is 'default'; it is seeded from
 // api/models/default-prompts.ts on startup and cannot be renamed or deleted.
@@ -466,6 +509,7 @@ export const projectsRelations = relations(projects, ({ many }) => ({
   comments: many(taskComments),
   activity: many(taskActivity),
   attachments: many(taskAttachments),
+  sessions: many(taskSessions),
   searchDocuments: many(searchDocuments),
 }));
 
@@ -480,6 +524,7 @@ export const boardsRelations = relations(boards, ({ one, many }) => ({
   comments: many(taskComments),
   activity: many(taskActivity),
   attachments: many(taskAttachments),
+  sessions: many(taskSessions),
   searchDocuments: many(searchDocuments),
 }));
 
@@ -521,6 +566,7 @@ export const tasksRelations = relations(tasks, ({ one, many }) => ({
   comments: many(taskComments),
   activity: many(taskActivity),
   attachments: many(taskAttachments),
+  sessions: many(taskSessions),
   searchDocuments: many(searchDocuments),
 }));
 
@@ -565,6 +611,21 @@ export const taskAttachmentsRelations = relations(taskAttachments, ({ one }) => 
   }),
   task: one(tasks, {
     fields: [taskAttachments.taskId],
+    references: [tasks.id],
+  }),
+}));
+
+export const taskSessionsRelations = relations(taskSessions, ({ one }) => ({
+  project: one(projects, {
+    fields: [taskSessions.projectId],
+    references: [projects.id],
+  }),
+  board: one(boards, {
+    fields: [taskSessions.boardId],
+    references: [boards.id],
+  }),
+  task: one(tasks, {
+    fields: [taskSessions.taskId],
     references: [tasks.id],
   }),
 }));
@@ -648,6 +709,9 @@ export type NewTaskActivity = typeof taskActivity.$inferInsert;
 
 export type TaskAttachment = typeof taskAttachments.$inferSelect;
 export type NewTaskAttachment = typeof taskAttachments.$inferInsert;
+
+export type TaskSession = typeof taskSessions.$inferSelect;
+export type NewTaskSession = typeof taskSessions.$inferInsert;
 
 export type SearchDocument = typeof searchDocuments.$inferSelect;
 export type NewSearchDocument = typeof searchDocuments.$inferInsert;

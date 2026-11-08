@@ -12,6 +12,7 @@ import {
   taskActivity,
   taskAttachments,
   taskComments,
+  taskSessions,
   tasks,
   type Board,
   type BoardColumn,
@@ -19,6 +20,7 @@ import {
   type JsonObject,
   type Task,
   type TaskComment,
+  type TaskSession,
 } from "../db/schema.js";
 import { ApiError } from "../http/errors.js";
 import type { CheckpointCreateInput } from "../models/request-schemas.js";
@@ -28,7 +30,9 @@ import type { BoardService } from "./board-service.js";
 import type { ProjectService } from "./project-service.js";
 import type { SearchService } from "./search-service.js";
 
-export const BOARD_CHECKPOINT_SNAPSHOT_VERSION = 1;
+// Version 2 added `sessions`. Version 1 snapshots still restore and are read
+// as having no sessions.
+export const BOARD_CHECKPOINT_SNAPSHOT_VERSION = 2;
 
 type CheckpointWarning = {
   type: string;
@@ -121,6 +125,25 @@ type AttachmentSnapshot = {
   createdAt: string;
 };
 
+type SessionSnapshot = {
+  id: string;
+  projectId: string;
+  boardId: string;
+  taskId: string;
+  sessionId: string;
+  clientType: string;
+  harnessHomeDir: string;
+  cwd: string | null;
+  repositoryPath: string | null;
+  branch: string | null;
+  metadata: JsonObject;
+  startedAt: string;
+  lastSeenAt: string;
+  endedAt: SnapshotDate;
+  createdAt: string;
+  updatedAt: string;
+};
+
 type BoardCheckpointSnapshot = {
   version: typeof BOARD_CHECKPOINT_SNAPSHOT_VERSION;
   projectId: string;
@@ -131,6 +154,7 @@ type BoardCheckpointSnapshot = {
   comments: CommentSnapshot[];
   activity: ActivitySnapshot[];
   attachments: AttachmentSnapshot[];
+  sessions: SessionSnapshot[];
 };
 
 const actorSchema = z.enum(["human", "agent", "system"]);
@@ -138,8 +162,26 @@ const jsonObjectSchema = z.record(z.unknown());
 const jsonArraySchema = z.array(z.unknown());
 const nullableStringSchema = z.string().nullable();
 
-const checkpointSnapshotSchema: z.ZodType<BoardCheckpointSnapshot> = z.object({
-  version: z.literal(BOARD_CHECKPOINT_SNAPSHOT_VERSION),
+const sessionSnapshotSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().min(1),
+  boardId: z.string().min(1),
+  taskId: z.string().min(1),
+  sessionId: z.string().min(1),
+  clientType: z.string().min(1),
+  harnessHomeDir: z.string().min(1),
+  cwd: nullableStringSchema,
+  repositoryPath: nullableStringSchema,
+  branch: nullableStringSchema,
+  metadata: jsonObjectSchema,
+  startedAt: z.string().min(1),
+  lastSeenAt: z.string().min(1),
+  endedAt: nullableStringSchema,
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+
+const checkpointSnapshotBaseSchema = z.object({
   projectId: z.string().min(1),
   boardId: z.string().min(1),
   board: z.object({
@@ -226,6 +268,29 @@ const checkpointSnapshotSchema: z.ZodType<BoardCheckpointSnapshot> = z.object({
     }),
   ),
 });
+
+// Older snapshot versions are upgraded to the current shape on read.
+const checkpointSnapshotSchema: z.ZodType<
+  BoardCheckpointSnapshot,
+  z.ZodTypeDef,
+  unknown
+> = z.union([
+  checkpointSnapshotBaseSchema
+    .extend({
+      version: z.literal(BOARD_CHECKPOINT_SNAPSHOT_VERSION),
+      sessions: z.array(sessionSnapshotSchema),
+    })
+    .strip(),
+  checkpointSnapshotBaseSchema
+    .extend({ version: z.literal(1) })
+    .transform(
+      (snapshot): BoardCheckpointSnapshot => ({
+        ...snapshot,
+        version: BOARD_CHECKPOINT_SNAPSHOT_VERSION,
+        sessions: [],
+      }),
+    ),
+]);
 
 export class CheckpointService {
   private readonly db: DatabaseClient["db"];
@@ -369,6 +434,7 @@ export class CheckpointService {
       tx.delete(taskAttachments)
         .where(eq(taskAttachments.boardId, board.id))
         .run();
+      tx.delete(taskSessions).where(eq(taskSessions.boardId, board.id)).run();
       tx.delete(taskComments).where(eq(taskComments.boardId, board.id)).run();
       tx.delete(taskActivity).where(eq(taskActivity.boardId, board.id)).run();
       tx.delete(tasks).where(eq(tasks.boardId, board.id)).run();
@@ -487,6 +553,31 @@ export class CheckpointService {
             .get(),
       );
 
+      const restoredSessions = snapshot.sessions.map((session) =>
+        tx
+          .insert(taskSessions)
+          .values({
+            id: mapId(idMappings, "sessions", session.id),
+            projectId: project.id,
+            boardId: board.id,
+            taskId: mapId(idMappings, "tasks", session.taskId),
+            sessionId: session.sessionId,
+            clientType: session.clientType,
+            harnessHomeDir: session.harnessHomeDir,
+            cwd: session.cwd,
+            repositoryPath: session.repositoryPath,
+            branch: session.branch,
+            metadata: session.metadata,
+            startedAt: parseDate(session.startedAt),
+            lastSeenAt: parseDate(session.lastSeenAt),
+            endedAt: parseNullableDate(session.endedAt),
+            createdAt: parseDate(session.createdAt),
+            updatedAt: parseDate(session.updatedAt),
+          })
+          .returning()
+          .get(),
+      );
+
       return {
         board: restoredBoard,
         columns: restoredColumns,
@@ -494,6 +585,7 @@ export class CheckpointService {
         comments: restoredComments,
         activity: restoredActivity,
         attachments: restoredAttachments,
+        sessions: restoredSessions,
       };
     });
 
@@ -564,6 +656,12 @@ export class CheckpointService {
       .where(eq(taskAttachments.boardId, board.id))
       .orderBy(asc(taskAttachments.taskId), asc(taskAttachments.createdAt))
       .all();
+    const sessions = db
+      .select()
+      .from(taskSessions)
+      .where(eq(taskSessions.boardId, board.id))
+      .orderBy(asc(taskSessions.taskId), asc(taskSessions.createdAt))
+      .all();
 
     return {
       version: BOARD_CHECKPOINT_SNAPSHOT_VERSION,
@@ -575,6 +673,7 @@ export class CheckpointService {
       comments: comments.map(serializeCommentSnapshot),
       activity: activity.map(serializeActivitySnapshot),
       attachments: attachments.map(serializeAttachmentSnapshot),
+      sessions: sessions.map(serializeSessionSnapshot),
     };
   }
 
@@ -624,6 +723,14 @@ export class CheckpointService {
       "task_attachments",
       boardId,
       snapshot.attachments.map((attachment) => attachment.id),
+    );
+    this.mapCollisions(
+      mappings,
+      usedIds,
+      "sessions",
+      "task_sessions",
+      boardId,
+      snapshot.sessions.map((session) => session.id),
     );
 
     return mappings;
@@ -836,6 +943,10 @@ function validateCheckpointSnapshot(
     "attachments",
     snapshot.attachments.map((attachment) => attachment.id),
   );
+  uniqueIds(
+    "sessions",
+    snapshot.sessions.map((session) => session.id),
+  );
 
   for (const column of snapshot.columns) {
     validateParentIds(column, projectId, boardId, "column");
@@ -880,6 +991,31 @@ function validateCheckpointSnapshot(
       );
     }
   }
+  const sessionKeys = new Set<string>();
+  for (const session of snapshot.sessions) {
+    validateParentIds(session, projectId, boardId, "session");
+    if (!taskIds.has(session.taskId)) {
+      throw new ApiError(
+        409,
+        "invalid_state",
+        "Checkpoint session references a missing task",
+      );
+    }
+
+    const key = JSON.stringify([
+      session.taskId,
+      session.clientType,
+      session.sessionId,
+    ]);
+    if (sessionKeys.has(key)) {
+      throw new ApiError(
+        409,
+        "invalid_state",
+        "Checkpoint snapshot registers the same session twice on one task",
+      );
+    }
+    sessionKeys.add(key);
+  }
 
   return snapshot;
 }
@@ -923,6 +1059,7 @@ function summarizeSnapshot(snapshot: BoardCheckpointSnapshot): JsonObject {
     comments: snapshot.comments.length,
     activity: snapshot.activity.length,
     attachments: snapshot.attachments.length,
+    sessions: snapshot.sessions.length,
   };
 }
 
@@ -1018,6 +1155,27 @@ function serializeAttachmentSnapshot(
     contentType: attachment.contentType,
     sizeBytes: attachment.sizeBytes,
     createdAt: attachment.createdAt.toISOString(),
+  };
+}
+
+function serializeSessionSnapshot(session: TaskSession): SessionSnapshot {
+  return {
+    id: session.id,
+    projectId: session.projectId,
+    boardId: session.boardId,
+    taskId: session.taskId,
+    sessionId: session.sessionId,
+    clientType: session.clientType,
+    harnessHomeDir: session.harnessHomeDir,
+    cwd: session.cwd,
+    repositoryPath: session.repositoryPath,
+    branch: session.branch,
+    metadata: session.metadata,
+    startedAt: session.startedAt.toISOString(),
+    lastSeenAt: session.lastSeenAt.toISOString(),
+    endedAt: serializeNullableDate(session.endedAt),
+    createdAt: session.createdAt.toISOString(),
+    updatedAt: session.updatedAt.toISOString(),
   };
 }
 
