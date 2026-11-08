@@ -124,7 +124,9 @@ taskboards session <taskId>
 This records your session id, client type (`claude-code`, `codex`), harness
 home directory, working directory, repository, and branch on the task, so a
 human can reopen your session from the task later. It is safe to repeat: the
-API keeps one record per session and task, and only refreshes `lastSeenAt`.
+API keeps one record per session and task, and a repeat refreshes
+`lastSeenAt`, overwrites the stored directories and branch with the current
+ones, and reopens an ended session. Run it from the directory you work in.
 Register on each task you work on, not just the first.
 
 If it fails with `no harness session id found` or `could not detect the
@@ -138,6 +140,10 @@ on it under `## Sessions`. To find every task a session touched:
 ```sh
 taskboards get sessions/<clientType>/<sessionId>
 ```
+
+The wrapper sends paths as written, so percent-encode `clientType` or
+`sessionId` if either contains anything other than letters, digits, `-`, `_`,
+`.`, or `~`. Detected Claude Code and Codex ids do not need it.
 
 ## Common operations
 

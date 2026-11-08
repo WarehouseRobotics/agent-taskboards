@@ -367,6 +367,18 @@ esac
     expect(result.stderr).toContain("session: use key=value options only");
   });
 
+  it("escapes control characters in generated JSON bodies", () => {
+    const result = runSession({ CLAUDE_CODE_SESSION_ID: "a\bb\fc\u0001d" });
+
+    expect(result.status).toBe(0);
+    const { capture, body } = sessionBody();
+    expect(capture.bodyContent).toContain("a\\u0008b\\u000Cc\\u0001d");
+    expect(body.sessionId).toBe("a\bb\fc\u0001d");
+
+    const inline = runTaskboards(["comment", "task_123", "bell\u0007here"]);
+    expect(JSON.parse(inline.bodyContent ?? "").body).toBe("bell\u0007here");
+  });
+
   it("defaults the comment authorRef to the detected session id", () => {
     const result = spawnSync(scriptPath, ["comment", "task_123", "hello"], {
       env: harnessEnv({ CLAUDE_CODE_SESSION_ID: "claude-session-6" }),

@@ -79,9 +79,10 @@ urlencode() {
   printf '%s' "$out"
 }
 
-# Escape only the JSON-significant characters; pass UTF-8 bytes through.
+# Escape only the JSON-significant characters (quote, backslash, and control
+# characters); pass UTF-8 bytes through.
 json_escape() {
-  local s="$1" i c out=""
+  local s="$1" i c hex out=""
   for ((i = 0; i < ${#s}; i++)); do
     c="${s:i:1}"
     case "$c" in
@@ -90,6 +91,7 @@ json_escape() {
       $'\n') out+='\n' ;;
       $'\r') out+='\r' ;;
       $'\t') out+='\t' ;;
+      [[:cntrl:]]) printf -v hex '\\u%04X' "'$c"; out+="$hex" ;;
       *)     out+="$c" ;;
     esac
   done
