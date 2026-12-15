@@ -13,14 +13,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createDatabaseClient, type DatabaseClient } from "./client.js";
 import { runMigrations } from "./migrate.js";
 import {
+  boardColumns,
+  boards,
+  projects,
   promptCategories,
   promptCategoryLinks,
   promptLibraries,
   prompts,
+  searchDocuments,
+  tasks,
 } from "./schema.js";
 
 const REPO_MIGRATIONS_DIR = resolve(process.cwd(), "drizzle");
 const PROMPT_LIBRARIES_MIGRATION = "0007_prompt_libraries.sql";
+const VECTOR_METADATA_MIGRATION = "0009_search_document_vector_metadata.sql";
 const DEFAULT_LIBRARY_ID = "prompt-library-default";
 const CUSTOM_LIBRARY_ID = "prompt-library-custom";
 
@@ -334,6 +340,161 @@ describe("runMigrations", () => {
     ).toEqual([]);
   });
 
+  it("rebuilds search vectors with metadata filters and document primary keys", () => {
+    const { databasePath, migrationsDir } = setup();
+    copyMigrations(migrationsDir, "0009");
+    runMigrations({ databasePath, migrationsDir });
+
+    client = createDatabaseClient(databasePath);
+    const { db, sqlite } = client;
+    db.insert(projects).values({ id: "project-1", name: "project-one" }).run();
+    for (const boardId of ["board-1", "board-2"]) {
+      db.insert(boards)
+        .values({ id: boardId, projectId: "project-1", name: boardId })
+        .run();
+      db.insert(boardColumns)
+        .values({
+          id: `${boardId}-todo`,
+          boardId,
+          key: "todo",
+          name: "Todo",
+          position: 0,
+        })
+        .run();
+    }
+    const vectorRows = [
+      { id: "doc-board", sourceType: "board", boardId: "board-1", taskId: null },
+      { id: "doc-task-1", sourceType: "task", boardId: "board-1", taskId: "task-1" },
+      { id: "doc-task-2", sourceType: "task", boardId: "board-2", taskId: "task-2" },
+      { id: "doc-comment", sourceType: "comment", boardId: "board-2", taskId: "task-2" },
+    ] as const;
+    for (const taskId of ["task-1", "task-2"]) {
+      const boardId = taskId === "task-1" ? "board-1" : "board-2";
+      db.insert(tasks)
+        .values({
+          id: taskId,
+          projectId: "project-1",
+          boardId,
+          columnId: `${boardId}-todo`,
+          title: taskId,
+          position: 0,
+        })
+        .run();
+    }
+    for (const row of vectorRows) {
+      db.insert(searchDocuments)
+        .values({
+          id: row.id,
+          sourceType: row.sourceType,
+          sourceId: row.taskId ?? row.boardId,
+          projectId: "project-1",
+          boardId: row.boardId,
+          taskId: row.taskId,
+          chunkKey: "content",
+          body: row.id,
+          bodyHash: row.id,
+          embeddingStatus: "indexed",
+        })
+        .run();
+    }
+
+    const insertVector = sqlite.prepare(`
+      INSERT INTO search_document_vectors (
+        project_id, board_id, task_id, source_type, search_document_id, embedding
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    vectorRows.forEach((row, index) => {
+      insertVector.run(
+        "project-1",
+        row.boardId,
+        row.taskId,
+        row.sourceType,
+        row.id,
+        unitVector(index),
+      );
+    });
+    // A duplicate vector for one document and a vector whose document is gone.
+    insertVector.run("project-1", "board-1", "task-1", "task", "doc-task-1", unitVector(9));
+    insertVector.run("project-1", "board-1", "task-1", "task", "doc-missing", unitVector(1));
+    client.close();
+    client = undefined;
+
+    const result = runMigrations({
+      databasePath,
+      migrationsDir: REPO_MIGRATIONS_DIR,
+    });
+    expect(result.applied).toEqual([VECTOR_METADATA_MIGRATION]);
+
+    client = createDatabaseClient(databasePath);
+    const migrated = client.sqlite;
+    expect(
+      migrated
+        .prepare(
+          `SELECT search_document_id AS id, source_type AS sourceType,
+                  project_id AS projectId, board_id AS boardId, task_id AS taskId
+           FROM search_document_vectors ORDER BY search_document_id`,
+        )
+        .all(),
+    ).toEqual(
+      vectorRows
+        .map((row) => ({
+          id: row.id,
+          sourceType: row.sourceType,
+          projectId: "project-1",
+          boardId: row.boardId,
+          taskId: row.taskId ?? "",
+        }))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
+    // The first vector of the duplicated document survives.
+    expect(
+      migrated
+        .prepare(
+          `SELECT search_document_id AS id, distance FROM search_document_vectors
+           WHERE embedding MATCH ? AND k = 1 AND source_type = 'task'`,
+        )
+        .all(unitVector(1)),
+    ).toEqual([{ id: "doc-task-1", distance: 0 }]);
+    expect(
+      migrated
+        .prepare(
+          "SELECT partition00 AS sourceType FROM search_document_vectors_chunks ORDER BY 1",
+        )
+        .all(),
+    ).toEqual([
+      { sourceType: "board" },
+      { sourceType: "comment" },
+      { sourceType: "task" },
+    ]);
+    expect(
+      migrated
+        .prepare(
+          `SELECT search_document_id AS id FROM search_document_vectors
+           WHERE embedding MATCH ? AND k = 10 AND source_type = 'task'
+             AND project_id = ? AND board_id = ? AND task_id = ?`,
+        )
+        .all(unitVector(1), "project-1", "board-2", "task-2"),
+    ).toEqual([{ id: "doc-task-2" }]);
+    expect(() =>
+      migrated
+        .prepare(
+          `INSERT INTO search_document_vectors (
+             project_id, board_id, task_id, source_type, search_document_id, embedding
+           ) VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run("project-1", "board-1", "task-1", "task", "doc-task-1", unitVector(2)),
+    ).toThrow(/UNIQUE constraint failed/);
+
+    migrated.prepare("DELETE FROM search_documents WHERE id = ?").run("doc-comment");
+    expect(
+      migrated
+        .prepare(
+          "SELECT count(*) AS count FROM search_document_vectors WHERE search_document_id = ?",
+        )
+        .get("doc-comment"),
+    ).toEqual({ count: 0 });
+  });
+
   it("rolls back a migration that leaves foreign key violations", () => {
     const { databasePath, migrationsDir } = setup();
     const good = copyMigrations(migrationsDir, "0008");
@@ -364,3 +525,9 @@ describe("runMigrations", () => {
     expect(rerun.skipped).toEqual(good);
   });
 });
+
+function unitVector(index: number) {
+  const vector = new Float32Array(384);
+  vector[index] = 1;
+  return Buffer.from(vector.buffer);
+}

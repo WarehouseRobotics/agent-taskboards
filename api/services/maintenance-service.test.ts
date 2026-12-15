@@ -17,6 +17,7 @@ import {
   tasks,
 } from "../db/schema.js";
 import { MaintenanceService } from "./maintenance-service.js";
+import { vectorTaskId } from "./search-service.js";
 
 describe("MaintenanceService", () => {
   let tmpDir: string;
@@ -56,7 +57,7 @@ describe("MaintenanceService", () => {
     );
   });
 
-  it("attributes canonical data and allocated vectors with inherited archive state", () => {
+  it("attributes canonical data and stored vectors with inherited archive state", () => {
     const now = new Date("2026-08-28T10:00:00.000Z");
     const activeProject = client.db
       .insert(projects)
@@ -203,13 +204,18 @@ describe("MaintenanceService", () => {
     expect(archivedProjectUsage?.active.totalBytes).toBe(0);
     expect(archivedProjectUsage?.archived.totalBytes).toBeGreaterThan(0);
 
-    const vectorChunkBytes = 1024 * 384 * 4 + 128 + 8192;
+    // Each vector counts its own payload; the shared vec0 chunk's unfilled
+    // slots stay unattributed.
+    const vectorBytes = 384 * 4;
+    const vectorChunkBytes = 1024 * vectorBytes;
     expect(report.active.embeddingBytes).toBeGreaterThanOrEqual(
-      vectorChunkBytes * 2,
+      vectorBytes * 2,
     );
+    expect(report.active.embeddingBytes).toBeLessThan(vectorChunkBytes);
     expect(report.archived.embeddingBytes).toBeGreaterThanOrEqual(
-      vectorChunkBytes * 3,
+      vectorBytes * 3,
     );
+    expect(report.archived.embeddingBytes).toBeLessThan(vectorChunkBytes);
     expect(report.database.attributedBytes).toBe(
       report.active.totalBytes + report.archived.totalBytes,
     );
@@ -356,7 +362,7 @@ describe("MaintenanceService", () => {
       .run(
         board.projectId,
         boardId,
-        taskId,
+        vectorTaskId(taskId),
         sourceType,
         document.id,
         Buffer.from(new Float32Array(384).buffer),

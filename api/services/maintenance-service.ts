@@ -351,7 +351,7 @@ export class MaintenanceService {
         boardUsage,
       );
       this.applyContributions(
-        this.readVectorChunkUsage(),
+        this.readVectorUsage(),
         "embeddingBytes",
         globalUsage,
         projectUsage,
@@ -437,27 +437,26 @@ export class MaintenanceService {
       .all() as ScopeRow[];
   }
 
-  private readVectorChunkUsage() {
+  // Vectors from every project and board share vec0 chunks, so each vector
+  // is attributed its own payload. Chunk slots not yet filled stay
+  // unattributed.
+  private readVectorUsage() {
     return this.sqlite
       .prepare(
         `
           SELECT
-            c.partition00 AS project_id,
-            c.partition01 AS board_id,
+            v.project_id AS project_id,
+            v.board_id AS board_id,
             CASE WHEN
               p.archived_at IS NOT NULL OR
               b.archived_at IS NOT NULL OR
               t.archived_at IS NOT NULL
             THEN 1 ELSE 0 END AS archived,
-            SUM(
-              (c.size * ${embeddingDimensions} * ${floatBytes}) +
-              COALESCE(length(c.validity), 0) +
-              COALESCE(length(c.rowids), 0)
-            ) AS bytes
-          FROM search_document_vectors_chunks c
-          JOIN projects p ON p.id = c.partition00
-          LEFT JOIN boards b ON b.id = c.partition01
-          LEFT JOIN tasks t ON t.id = c.partition02
+            COUNT(*) * ${embeddingDimensions * floatBytes} AS bytes
+          FROM search_document_vectors v
+          JOIN projects p ON p.id = v.project_id
+          LEFT JOIN boards b ON b.id = v.board_id
+          LEFT JOIN tasks t ON t.id = v.task_id
           GROUP BY 1, 2, 3
         `,
       )
