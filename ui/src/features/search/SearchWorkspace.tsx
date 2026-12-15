@@ -20,6 +20,7 @@ import type {
   SearchSourceType,
 } from "../../domain/types";
 import { api } from "../../lib/api";
+import { searchResultScore } from "./search-result-score";
 import { useSearch, type SearchFilters } from "./useSearch";
 
 const ALL_SOURCE_TYPES: SearchSourceType[] = ["board", "task", "comment"];
@@ -301,7 +302,7 @@ export function SearchWorkspace({
                       </div>
                       <div className="search-result__snippet">{result.snippet}</div>
                     </div>
-                    {!isTagListing(result) && <Mono faded>{formatDistance(result.distance)}</Mono>}
+                    <SearchResultScoreSlot result={result} />
                   </button>
                 </li>
               ))}
@@ -323,18 +324,11 @@ function tagStateKey(tags: string[], tagMatch: LabelMatchMode) {
   return JSON.stringify([tags, tagMatch]);
 }
 
-// Tag-only results are a plain listing, so a relevance distance means nothing.
-function isTagListing(result: SearchResult) {
-  return (
-    typeof result.metadata === "object" &&
-    result.metadata !== null &&
-    (result.metadata as { matchType?: unknown }).matchType === "labels"
-  );
-}
-
-function formatDistance(distance: number) {
-  if (!Number.isFinite(distance)) {
-    return "—";
+function SearchResultScoreSlot({ result }: { result: SearchResult }) {
+  const score = searchResultScore(result);
+  if (score.kind === "none") return null;
+  if (score.kind === "marker") {
+    return <span className="search-result__marker">{score.text}</span>;
   }
-  return distance.toFixed(3);
+  return <Mono faded>{score.text}</Mono>;
 }

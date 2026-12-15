@@ -152,6 +152,11 @@ Search should support both human recall and agent memory inspection:
 Search results should link directly to the relevant project, board, task, or
 comment context.
 
+In the search view, a semantic result shows its relevance distance on the
+right. Title and task ID matches have no real distance, so that spot reads
+`Title match` or `ID match` instead, as an uppercase micro-label; tag-only
+listings show nothing there.
+
 The sidebar search box (`/` focuses it) shows the top five results in a
 popover. When the URL names a project (a board or project page, an activity
 feed filtered to one project, or a search page with a project filter), the
