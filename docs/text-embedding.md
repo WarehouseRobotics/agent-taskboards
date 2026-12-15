@@ -108,6 +108,45 @@ returns the best matching chunk as a single result for that source. This keeps
 long specifications from crowding out other relevant sources while preserving a
 useful snippet.
 
+## Vector Storage
+
+Vectors live in the `search_document_vectors` sqlite-vec `vec0` table, one row
+per `search_documents` row:
+
+```sql
+CREATE VIRTUAL TABLE search_document_vectors USING vec0(
+  search_document_id TEXT PRIMARY KEY,
+  source_type TEXT PARTITION KEY,
+  project_id TEXT,
+  board_id TEXT,
+  task_id TEXT,
+  embedding FLOAT[384]
+);
+```
+
+- `search_document_id` is the primary key, so replacing or deleting the vector
+  of one document is an index lookup and a document holds at most one vector.
+- `source_type` is the only partition key. vec0 stores vectors in chunks of
+  1024 slots and allocates a whole chunk (about 1.5 MB at 384 dimensions) for
+  every distinct partition, so a partition key must have few values.
+  Partitioning by task once gave each task its own nearly empty chunk: about
+  19,000 vectors took 4,164 chunks and 6.5 GB, and every KNN query read all of
+  them in 8–13 s. Migration `0009_search_document_vector_metadata.sql` rebuilt
+  the table in this layout without re-embedding.
+- `project_id`, `board_id`, and `task_id` are metadata columns. vec0 applies
+  `=` constraints on them during the KNN scan, so scoped searches still return
+  `k` matches from the scope. Metadata TEXT columns cannot hold NULL, so board
+  vectors store `''` as their `task_id`.
+- vec0 cannot UPDATE metadata or partition columns, so moving a task to another
+  board deletes and re-inserts its vectors.
+- vec0 tables cannot be renamed. A migration that changes the layout stages the
+  rows in a plain table, drops and recreates the vec0 table, copies the rows
+  back, and leaves the old pages free until `npm run db:vacuum`.
+
+Search embeds the query once, then runs one KNN query per requested source type
+with the scope filters, so it reads only that source type's chunks. Each KNN
+query takes milliseconds at the current data size.
+
 ## Index Lifecycle
 
 Embeddings are created or refreshed inline after indexed text changes. A

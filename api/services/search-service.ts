@@ -500,7 +500,7 @@ export class SearchService {
         .run(
           document.projectId,
           document.boardId,
-          document.taskId,
+          vectorTaskId(document.taskId),
           document.sourceType,
           searchDocument.id,
           vectorBuffer(embedding.vector),
@@ -748,6 +748,12 @@ export class SearchService {
       .where(inArray(searchDocuments.id, searchDocumentIds))
       .all();
   }
+}
+
+// search_document_vectors keeps task_id as a vec0 metadata column, and vec0
+// metadata TEXT columns reject NULL, so vectors without a task store ''.
+export function vectorTaskId(taskId: string | null) {
+  return taskId ?? "";
 }
 
 export function formatBoardEmbeddingText(

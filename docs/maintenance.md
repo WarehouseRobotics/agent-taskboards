@@ -69,6 +69,19 @@ embeddings:
 docker compose exec taskboards npm run embeddings:reindex
 ```
 
+## Compacting the Database
+
+SQLite keeps pages freed by purges and table rebuilds on its freelist, so the
+file does not shrink on its own. `GET /api/maintenance/storage` reports them as
+`freeBytes`. Rewrite the file without them with:
+
+```sh
+docker compose exec taskboards npm run db:vacuum
+```
+
+The script prints the database size before and after. VACUUM needs temporary
+space about the size of the live data and blocks writers while it runs.
+
 ## Health Checks
 
 Maintenance status should include simple health information:
@@ -91,11 +104,11 @@ Archived projects and boards are included automatically.
 Archive state is inherited: child rows are archived for reporting when their
 project, board, or owning task is archived. Project totals include their own row
 and all boards; board totals include the board row, columns, checkpoints, tasks,
-task-owned records, search documents, and vector chunks.
+task-owned records, search documents, and vectors.
 
 The report is an allocated-footprint estimate rather than exact page ownership.
-It counts canonical record payload, search-document payload, and allocated
-sqlite-vec chunk capacity. SQLite indexes, record headers, page padding, schema
-data, free pages, and minor vector metadata remain in the database-level
-unattributed total. Durable upload files are outside the database and are not
+It counts canonical record payload, search-document payload, and the stored
+payload of each vector. SQLite indexes, record headers, page padding, schema
+data, free pages, unfilled sqlite-vec chunk slots, and minor vector metadata
+remain in the database-level unattributed total. Durable upload files are outside the database and are not
 included.
