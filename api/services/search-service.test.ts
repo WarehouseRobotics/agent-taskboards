@@ -20,6 +20,7 @@ import {
   SearchService,
 } from "./search-service.js";
 import { createFakeEmbeddingModel } from "../testing/fake-embedding-model.js";
+import type { SearchInput } from "../models/request-schemas.js";
 
 describe("search service", () => {
   let tmpDir: string | undefined;
@@ -532,7 +533,7 @@ describe("search service", () => {
     await search.indexTask(unrelated);
 
     const results = await search.search({
-      query: "sqlite migration",
+      query: "migration sqlite",
       sourceTypes: ["task"],
       includeArchived: false,
       limit: 1,
@@ -590,7 +591,7 @@ describe("search service", () => {
         projectId: project.id,
         boardId: board.id,
         columnId: column.id,
-        title: "ABC123 semantic text",
+        title: "Semantic text",
         description: "Mention abc123 in indexed task content.",
         position: 1,
       })
@@ -754,6 +755,320 @@ describe("search service", () => {
     ).toHaveLength(0);
   });
 
+  it("matches task titles case-insensitively from three characters ahead of semantic results", async () => {
+    client = createMigratedClient();
+    const { db } = client;
+    const { project, board, column } = createBoardFixture("title-board");
+    const titleTask = db
+      .insert(tasks)
+      .values({
+        projectId: project.id,
+        boardId: board.id,
+        columnId: column.id,
+        title: "Fix QM-31 sqlite login",
+        description: "Session cookie expires early.",
+        labels: ["auth"],
+        position: 0,
+      })
+      .returning()
+      .get();
+    const semanticTask = db
+      .insert(tasks)
+      .values({
+        projectId: project.id,
+        boardId: board.id,
+        columnId: column.id,
+        title: "Unrelated sqlite cleanup",
+        position: 1,
+      })
+      .returning()
+      .get();
+
+    const search = new SearchService(client, createFakeEmbeddingModel());
+    await search.indexTask(titleTask);
+    await search.indexTask(semanticTask);
+
+    const results = await search.search({
+      query: "qm-31",
+      sourceTypes: ["task"],
+      includeArchived: false,
+      limit: 10,
+    });
+    expect(results[0]).toEqual({
+      searchDocumentId: `task-title:${titleTask.id}`,
+      sourceType: "task",
+      sourceId: titleTask.id,
+      projectId: project.id,
+      boardId: board.id,
+      taskId: titleTask.id,
+      title: "Fix QM-31 sqlite login",
+      snippet:
+        "Task: Fix QM-31 sqlite login Description: Session cookie expires early. Tags: auth Priority: normal",
+      distance: 0,
+      metadata: { sourceTextField: "title", matchType: "title" },
+    });
+    expect(
+      results.filter((result) => result.sourceId === titleTask.id),
+    ).toHaveLength(1);
+    expect(results.map((result) => result.sourceId)).toContain(
+      semanticTask.id,
+    );
+
+    const threeChars = await search.search({
+      query: " QM- ",
+      sourceTypes: ["task"],
+      includeArchived: false,
+      limit: 10,
+    });
+    expect(threeChars[0]?.searchDocumentId).toBe(`task-title:${titleTask.id}`);
+
+    const twoChars = await search.search({
+      query: "qm",
+      sourceTypes: ["task"],
+      includeArchived: false,
+      limit: 10,
+    });
+    expect(
+      twoChars.some((result) => result.searchDocumentId.startsWith("task-title:")),
+    ).toBe(false);
+  });
+
+  it("ranks exact IDs, then titles, then partial IDs, each task once", async () => {
+    client = createMigratedClient();
+    const { db } = client;
+    const project = db
+      .insert(projects)
+      .values({ name: "title-ranking-project" })
+      .returning()
+      .get();
+    const activeBoard = createBoardWithColumn(project.id, "active-titles");
+    const otherBoard = createBoardWithColumn(project.id, "other-titles");
+    const insertTask = (input: {
+      id: string;
+      title: string;
+      board: { board: { id: string }; column: { id: string } };
+      updatedAt: string;
+    }) =>
+      db
+        .insert(tasks)
+        .values({
+          id: input.id,
+          projectId: project.id,
+          boardId: input.board.board.id,
+          columnId: input.board.column.id,
+          title: input.title,
+          position: 0,
+          updatedAt: new Date(input.updatedAt),
+        })
+        .run();
+    insertTask({
+      id: "zzz-partial-widget",
+      title: "Unrelated partial ID",
+      board: activeBoard,
+      updatedAt: "2026-01-09T00:00:00Z",
+    });
+    insertTask({
+      id: "widget",
+      title: "Unrelated exact ID",
+      board: otherBoard,
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    insertTask({
+      id: "other-contains",
+      title: "Old widget on other board",
+      board: otherBoard,
+      updatedAt: "2026-01-08T00:00:00Z",
+    });
+    insertTask({
+      id: "active-contains-old",
+      title: "Old widget",
+      board: activeBoard,
+      updatedAt: "2026-01-02T00:00:00Z",
+    });
+    insertTask({
+      id: "active-contains-new",
+      title: "New widget",
+      board: activeBoard,
+      updatedAt: "2026-01-03T00:00:00Z",
+    });
+    insertTask({
+      id: "active-prefix",
+      title: "Widget polish",
+      board: activeBoard,
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    insertTask({
+      id: "title-and-widget-id",
+      title: "Matches widget twice",
+      board: otherBoard,
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+
+    const search = new SearchService(client, createFakeEmbeddingModel());
+    const results = await search.search({
+      query: "WIDGET",
+      preferredBoardId: activeBoard.board.id,
+      sourceTypes: ["task"],
+      includeArchived: false,
+      limit: 10,
+    });
+
+    expect(
+      results.map((result) => [
+        result.sourceId,
+        (result.metadata as { matchType: string }).matchType,
+      ]),
+    ).toEqual([
+      ["widget", "exact"],
+      ["active-prefix", "title"],
+      ["active-contains-new", "title"],
+      ["active-contains-old", "title"],
+      ["other-contains", "title"],
+      ["title-and-widget-id", "title"],
+      ["zzz-partial-widget", "partial"],
+    ]);
+  });
+
+  it("escapes LIKE wildcards in title matches", async () => {
+    client = createMigratedClient();
+    const { db } = client;
+    const { project, board, column } = createBoardFixture("escape-board");
+    for (const [index, title] of [
+      "Raise limit to 50% off",
+      "Raise limit to 500 items",
+      "Rename a_b flag",
+      "Rename axb flag",
+    ].entries()) {
+      db.insert(tasks)
+        .values({
+          projectId: project.id,
+          boardId: board.id,
+          columnId: column.id,
+          title,
+          position: index,
+        })
+        .run();
+    }
+
+    const search = new SearchService(client, createFakeEmbeddingModel());
+    const titleMatches = async (query: string) =>
+      (
+        await search.search({
+          query,
+          sourceTypes: ["task"],
+          includeArchived: false,
+          limit: 10,
+        })
+      )
+        .filter((result) => result.searchDocumentId.startsWith("task-title:"))
+        .map((result) => result.title);
+
+    expect(await titleMatches("50%")).toEqual(["Raise limit to 50% off"]);
+    expect(await titleMatches("a_b")).toEqual(["Rename a_b flag"]);
+  });
+
+  it("scopes title matches by project, archived state, source type, and labels", async () => {
+    client = createMigratedClient();
+    const { db } = client;
+    const first = createBoardFixture("scope-title-first");
+    const second = createBoardFixture("scope-title-second");
+    const insertTask = (
+      fixture: typeof first,
+      title: string,
+      values: { labels?: string[]; archivedAt?: Date } = {},
+    ) =>
+      db
+        .insert(tasks)
+        .values({
+          projectId: fixture.project.id,
+          boardId: fixture.board.id,
+          columnId: fixture.column.id,
+          title,
+          position: 0,
+          ...values,
+        })
+        .returning()
+        .get();
+    const tagged = insertTask(first, "Gadget tagged", { labels: ["db"] });
+    const untagged = insertTask(first, "Gadget untagged", { labels: ["ui"] });
+    const archived = insertTask(first, "Gadget archived", {
+      archivedAt: new Date(),
+    });
+    const otherProject = insertTask(second, "Gadget elsewhere");
+
+    const search = new SearchService(client, createFakeEmbeddingModel());
+    const titleMatchIds = async (input: Partial<SearchInput>) =>
+      (
+        await search.search({
+          query: "gadget",
+          includeArchived: false,
+          limit: 10,
+          ...input,
+        })
+      )
+        .filter((result) => result.searchDocumentId.startsWith("task-title:"))
+        .map((result) => result.sourceId)
+        .sort();
+
+    expect(await titleMatchIds({ projectId: first.project.id })).toEqual(
+      [tagged.id, untagged.id].sort(),
+    );
+    expect(
+      await titleMatchIds({ projectId: first.project.id, includeArchived: true }),
+    ).toEqual([tagged.id, untagged.id, archived.id].sort());
+    expect(await titleMatchIds({})).toEqual(
+      [tagged.id, untagged.id, otherProject.id].sort(),
+    );
+    expect(
+      await titleMatchIds({ projectId: first.project.id, labels: ["db"] }),
+    ).toEqual([tagged.id]);
+    expect(await titleMatchIds({ sourceTypes: ["comment"] })).toEqual([]);
+  });
+
+  it("skips the embedding when deterministic matches fill the limit", async () => {
+    client = createMigratedClient();
+    const { db } = client;
+    const { project, board, column } = createBoardFixture("no-embed-board");
+    for (const index of [0, 1]) {
+      db.insert(tasks)
+        .values({
+          projectId: project.id,
+          boardId: board.id,
+          columnId: column.id,
+          title: `Gizmo ${index}`,
+          position: index,
+        })
+        .run();
+    }
+
+    let embedCalls = 0;
+    const fake = createFakeEmbeddingModel();
+    const search = new SearchService(client, {
+      async embed(text) {
+        embedCalls += 1;
+        return fake.embed(text);
+      },
+    });
+
+    expect(
+      await search.search({
+        query: "gizmo",
+        sourceTypes: ["task"],
+        includeArchived: false,
+        limit: 2,
+      }),
+    ).toHaveLength(2);
+    expect(embedCalls).toBe(0);
+
+    await search.search({
+      query: "gizmo",
+      sourceTypes: ["task"],
+      includeArchived: false,
+      limit: 3,
+    });
+    expect(embedCalls).toBe(1);
+  });
+
   it("groups multiple matching chunks into one search result per source", async () => {
     client = createMigratedClient();
     const { db } = client;
@@ -810,7 +1125,7 @@ describe("search service", () => {
     await search.indexTask(shortTask);
 
     const results = await search.search({
-      query: "sqlite migration",
+      query: "migration sqlite",
       sourceTypes: ["task"],
       includeArchived: false,
       limit: 10,

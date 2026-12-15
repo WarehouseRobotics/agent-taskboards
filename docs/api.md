@@ -803,12 +803,28 @@ omitted `query`, search skips embeddings and lists matching tasks by
 are empty when `sourceTypes` excludes `task`. `POST /api/agents/search` accepts
 the same body.
 
-For queries with six or more trimmed characters, task searches also include
-deterministic, case-insensitive task ID substring matches. These synthetic task
-results are ranked before semantic results, with exact ID matches first and
-matches from `preferredBoardId` prioritized within exact and partial match
-groups. `preferredBoardId` only affects ranking; `boardId` remains the board
-filter.
+Task searches also include deterministic matches ahead of semantic results,
+because most searches are for a piece of a task title or ID:
+
+- task ID substring matches, for queries with six or more trimmed characters,
+  case-insensitive, with `searchDocumentId: "task-id:<taskId>"`,
+  `snippet: "Task ID: <taskId>"`, and
+  `metadata: { "sourceTextField": "taskId", "matchType": "exact" | "partial" }`
+- task title substring matches, for queries with three or more trimmed
+  characters, using SQLite `LIKE` (ASCII letters match in either case; `%` and
+  `_` in the query match literally), with
+  `searchDocumentId: "task-title:<taskId>"`, `distance: 0`, the task snippet
+  semantic results use, and
+  `metadata: { "sourceTextField": "title", "matchType": "title" }`
+
+Results are ordered exact ID matches, then title matches, then partial ID
+matches, then semantic results, and each task appears once, at its first
+position. ID matches from `preferredBoardId` come first within the exact and
+partial groups. Title matches put `preferredBoardId` first, then titles that
+start with the query, then the most recently updated. Deterministic matches
+respect the same project, board, task, archived, and label filters as semantic
+results; when they fill `limit`, search skips the embedding entirely.
+`preferredBoardId` only affects ranking; `boardId` remains the board filter.
 
 Response:
 
