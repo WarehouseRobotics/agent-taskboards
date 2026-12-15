@@ -36,6 +36,7 @@ const SEARCH_VECTOR_MIN_LIMIT = 50;
 const SEARCH_VECTOR_INITIAL_MULTIPLIER = 16;
 const SEARCH_VECTOR_MAX_LIMIT = 2_000;
 const TASK_ID_SEARCH_MIN_LENGTH = 6;
+const TASK_TITLE_SEARCH_MIN_LENGTH = 3;
 
 export type EmbeddingModel = {
   embed(text: string): Promise<EmbeddingResult>;
@@ -251,11 +252,16 @@ export class SearchService {
       labelFilter
         ? this.filterResultsByLabels(results, labelFilter, labelMatches)
         : results;
-    const taskIdMatches = applyLabelFilter(
-      this.searchTaskIds(input, sourceTypes),
-    );
-    if (taskIdMatches.length >= input.limit) {
-      return taskIdMatches.slice(0, input.limit);
+    // Deterministic matches lead the results: exact task IDs, then task
+    // titles containing the query, then partial task IDs.
+    const taskIdMatches = this.searchTaskIds(input, sourceTypes);
+    const deterministicMatches = dedupeBySource([
+      ...applyLabelFilter(taskIdMatches.exact),
+      ...this.searchTaskTitles(input, sourceTypes, labelFilter),
+      ...applyLabelFilter(taskIdMatches.partial),
+    ]);
+    if (deterministicMatches.length >= input.limit) {
+      return deterministicMatches.slice(0, input.limit);
     }
 
     const queryEmbedding = await this.embeddings.embed(input.query);
@@ -274,7 +280,10 @@ export class SearchService {
           vectorLimit,
         }),
       );
-      const mergedResults = mergeTaskIdMatches(taskIdMatches, results);
+      const mergedResults = dedupeBySource([
+        ...deterministicMatches,
+        ...results,
+      ]);
 
       if (
         mergedResults.length >= limit ||
@@ -286,7 +295,7 @@ export class SearchService {
       vectorLimit = Math.min(vectorLimit * 2, SEARCH_VECTOR_MAX_LIMIT);
     }
 
-    return mergeTaskIdMatches(taskIdMatches, results).slice(0, limit);
+    return dedupeBySource([...deterministicMatches, ...results]).slice(0, limit);
   }
 
   listLabels(input: LabelListQuery): LabelCount[] {
@@ -665,13 +674,13 @@ export class SearchService {
   private searchTaskIds(
     input: SearchInput,
     sourceTypes: IndexedSourceType[],
-  ): SearchResult[] {
+  ): { exact: SearchResult[]; partial: SearchResult[] } {
     const query = input.query.trim().toLowerCase();
     if (
       query.length < TASK_ID_SEARCH_MIN_LENGTH ||
       !sourceTypes.includes("task")
     ) {
-      return [];
+      return { exact: [], partial: [] };
     }
 
     const { clauses, params } = taskScopeClauses(input);
@@ -699,15 +708,15 @@ export class SearchService {
       )
       .all(...params) as TaskIdSearchRow[];
 
-    return rows
+    const ranked = rows
       .map((row) => {
-        const matchType = row.id.toLowerCase() === query ? "exact" : "partial";
+        const matchType: TaskIdMatchType =
+          row.id.toLowerCase() === query ? "exact" : "partial";
         const preferredBoardMatch = row.boardId === input.preferredBoardId;
         return {
+          matchType,
           result: taskIdSearchResult(row, matchType),
-          rank:
-            (matchType === "exact" ? 0 : 2) +
-            (preferredBoardMatch ? 0 : 1),
+          rank: preferredBoardMatch ? 0 : 1,
         };
       })
       .sort((left, right) => {
@@ -715,8 +724,80 @@ export class SearchService {
           return left.rank - right.rank;
         }
         return left.result.sourceId.localeCompare(right.result.sourceId);
-      })
-      .map((match) => match.result);
+      });
+
+    return {
+      exact: ranked
+        .filter((match) => match.matchType === "exact")
+        .map((match) => match.result),
+      partial: ranked
+        .filter((match) => match.matchType === "partial")
+        .map((match) => match.result),
+    };
+  }
+
+  // Most searches are for a piece of a task title, which a small embedding
+  // model ranks poorly when the piece is a short code such as `QM-31`.
+  // SQLite's LIKE folds ASCII case only, so non-ASCII letters match as typed.
+  private searchTaskTitles(
+    input: SearchInput,
+    sourceTypes: IndexedSourceType[],
+    labelFilter: LabelFilter | null,
+  ): SearchResult[] {
+    const query = input.query.trim();
+    if (
+      query.length < TASK_TITLE_SEARCH_MIN_LENGTH ||
+      !sourceTypes.includes("task")
+    ) {
+      return [];
+    }
+
+    const escaped = escapeLike(query);
+    const { clauses, params } = taskScopeClauses(input);
+    clauses.push("t.title LIKE ? ESCAPE '\\'");
+    params.push(`%${escaped}%`);
+
+    if (input.taskId) {
+      clauses.push("t.id = ?");
+      params.push(input.taskId);
+    }
+
+    if (labelFilter) {
+      clauses.push(labelMatchClause(labelFilter));
+      params.push(...labelFilter.labels);
+    }
+
+    const rows = this.sqlite
+      .prepare(
+        `
+        SELECT
+          t.id,
+          t.project_id AS projectId,
+          t.board_id AS boardId,
+          t.title,
+          t.description,
+          t.labels,
+          t.priority
+        FROM tasks t
+        JOIN projects p ON p.id = t.project_id
+        JOIN boards b ON b.id = t.board_id
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY
+          CASE WHEN t.board_id = ? THEN 0 ELSE 1 END,
+          CASE WHEN t.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END,
+          t.updated_at DESC,
+          t.id
+        LIMIT ?
+      `,
+      )
+      .all(
+        ...params,
+        input.preferredBoardId ?? null,
+        `${escaped}%`,
+        input.limit,
+      ) as LabeledTaskRow[];
+
+    return rows.map((row) => taskTitleSearchResult(row));
   }
 
   private getTaskTitle(taskId: string) {
@@ -913,10 +994,26 @@ function taskScopeClauses(input: {
 }
 
 function labelSearchResult(row: LabeledTaskRow): SearchResult {
-  const labels = parseLabelsColumn(row.labels);
   return {
     searchDocumentId: `task-labels:${row.id}`,
-    sourceType: "task",
+    ...taskRowSearchFields(row),
+    distance: 0,
+    metadata: { sourceTextField: "labels", matchType: "labels" },
+  };
+}
+
+function taskTitleSearchResult(row: LabeledTaskRow): SearchResult {
+  return {
+    searchDocumentId: `task-title:${row.id}`,
+    ...taskRowSearchFields(row),
+    distance: 0,
+    metadata: { sourceTextField: "title", matchType: "title" },
+  };
+}
+
+function taskRowSearchFields(row: LabeledTaskRow) {
+  return {
+    sourceType: "task" as const,
     sourceId: row.id,
     projectId: row.projectId,
     boardId: row.boardId,
@@ -926,12 +1023,10 @@ function labelSearchResult(row: LabeledTaskRow): SearchResult {
       formatTaskEmbeddingText({
         title: row.title,
         description: row.description,
-        labels,
+        labels: parseLabelsColumn(row.labels),
         priority: row.priority,
       }),
     ),
-    distance: 0,
-    metadata: { sourceTextField: "labels", matchType: "labels" },
   };
 }
 
@@ -944,23 +1039,17 @@ function parseLabelsColumn(value: string): unknown[] {
   }
 }
 
-function mergeTaskIdMatches(
-  taskIdMatches: SearchResult[],
-  semanticResults: SearchResult[],
-) {
-  if (taskIdMatches.length === 0) {
-    return semanticResults;
-  }
-
-  const matchedTaskIds = new Set(
-    taskIdMatches.map((result) => `${result.sourceType}:${result.sourceId}`),
-  );
-  return [
-    ...taskIdMatches,
-    ...semanticResults.filter(
-      (result) => !matchedTaskIds.has(`${result.sourceType}:${result.sourceId}`),
-    ),
-  ];
+// Keeps the first, best-ranked result for each source.
+function dedupeBySource(results: SearchResult[]) {
+  const seen = new Set<string>();
+  return results.filter((result) => {
+    const key = `${result.sourceType}:${result.sourceId}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 function escapeLike(value: string) {

@@ -2698,7 +2698,14 @@ describe("starter API", () => {
       sourceTypes: ["task"],
       includeArchived: true,
     });
-    expect(arrayProp(archivedSearch.body, "results")).toHaveLength(0);
+    // Archiving drops the task's vectors, so only the title match finds it.
+    const archivedResults = arrayProp(archivedSearch.body, "results").map(
+      asObject,
+    );
+    expect(archivedResults).toHaveLength(1);
+    expect(stringProp(archivedResults[0], "searchDocumentId")).toBe(
+      `task-title:${taskId}`,
+    );
 
     const archivedCommentSearch = await api("POST", "/api/search", {
       query: "blocked vector filtering",

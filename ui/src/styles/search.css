@@ -360,6 +360,15 @@
   overflow: hidden;
 }
 
+/* Sits where the distance would: title and task ID hits have no real score. */
+.search-result__marker {
+  color: var(--fg-muted);
+  font-size: var(--fs-10);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .search-filter--tags .tag-input {
   width: 340px;
 }

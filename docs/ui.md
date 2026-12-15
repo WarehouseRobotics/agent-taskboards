@@ -152,6 +152,11 @@ Search should support both human recall and agent memory inspection:
 Search results should link directly to the relevant project, board, task, or
 comment context.
 
+In the search view, a semantic result shows its relevance distance on the
+right. Title and task ID matches have no real distance, so that spot reads
+`Title match` or `ID match` instead, as an uppercase micro-label; tag-only
+listings show nothing there.
+
 The sidebar search box (`/` focuses it) shows the top five results in a
 popover. When the URL names a project (a board or project page, an activity
 feed filtered to one project, or a search page with a project filter), the
@@ -160,7 +165,10 @@ search covers only that project, and a row at the top of the popover says
 closes; the next search starts scoped again. On other pages the sidebar
 searches all projects and shows no scope row. A query shaped like a task ID,
 or its trailing part such as `to-90rvs4`, always searches all projects so a
-pasted ID opens its task wherever it lives. Pressing Enter or
+pasted ID opens its task wherever it lives. From three characters, tasks whose
+title contains the query (case-insensitively) rank above semantic results, on
+the current board first, so typing part of a title or a code such as `QM-31`
+finds the task directly; only an exact task ID ranks higher. Pressing Enter or
 `View all results` opens the search view with the same project selected. The
 search view's project filter lives in the URL as `projectId`
 (`/search?q=…&projectId=…`).
